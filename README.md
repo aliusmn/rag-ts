@@ -1,0 +1,281 @@
+# rag-ts
+
+TypeScript packages for building RAG (retrieval-augmented generation): ingest documents, search them and answer questions with an LLM. The core is framework-independent, so it works in any TypeScript app: Hono, Express, NestJS, Next.js, a queue worker or a CLI script. The vector DB, embedding model and LLM are chosen by your project through configuration.
+
+## Packages
+
+| Package | What it contains |
+| --- | --- |
+| [`@aliusmn/rag-core`](packages/core) | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
+| [`@aliusmn/rag-store-memory`](packages/store-memory) | In-memory vector store for development and tests |
+| [`@aliusmn/hono-rag`](packages/hono) | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation |
+
+Design principles:
+
+- **The core does not depend on any web framework or vector DB.** It only knows interfaces, so the same code runs in an HTTP server, a background worker or a script.
+- **Framework integrations are thin, optional packages.** `hono-rag` only maps HTTP requests to core calls; other frameworks can call the core directly.
+- **One adapter package per vector DB**, so a project only installs the driver it uses.
+- **Embeddings and LLMs go through the [Vercel AI SDK](https://ai-sdk.dev)**: switching provider is a one-line config change.
+- **Ingest and query live in the same package**, so both always use the same chunker, embedder and metadata schema.
+- **Everything is replaceable**: chunker, parsers, reranker, prompt and context format have defaults you can override.
+- **Runs on Node.js, Bun, Deno and Cloudflare Workers**: the core uses Web APIs only.
+
+## Quick start
+
+```bash
+pnpm add @aliusmn/rag-core @aliusmn/rag-store-memory ai @ai-sdk/openai
+```
+
+```ts
+// rag.ts
+import { openai } from '@ai-sdk/openai';
+import { createRag, aiSdkEmbedder } from '@aliusmn/rag-core';
+import { MemoryStore } from '@aliusmn/rag-store-memory';
+
+export const rag = createRag({
+  store: new MemoryStore(),
+  embedder: aiSdkEmbedder(openai.embedding('text-embedding-3-small'), 1536),
+  model: openai('gpt-4o-mini'),
+  retrieval: { topK: 5, minScore: 0.3 },
+});
+
+await rag.init();
+
+await rag.ingest({
+  docId: 'leave-policy',
+  input: { kind: 'text', text: '# Leave\nEmployees get 12 days of annual leave.', format: 'markdown' },
+});
+
+const { textStream, sources } = await rag.answer('How many days of annual leave do I get?');
+for await (const delta of textStream) process.stdout.write(delta);
+console.log(sources.map((s) => s.docId)); // ['leave-policy']
+```
+
+### Using it in any framework
+
+Call the core from your own handlers. For example, with Express:
+
+```ts
+app.post('/search', async (req, res) => {
+  const hits = await rag.retrieve(req.body.query, { topK: 5 });
+  res.json({ hits });
+});
+```
+
+For Hono there is a ready-made integration; see [Hono integration](#hono-integration-aliusmnhono-rag).
+
+## Core API (`@aliusmn/rag-core`)
+
+### `createRag(config)`
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `store` | required | A `VectorStore` (e.g. `new MemoryStore()`) |
+| `embedder` | required | An `Embedder`, usually `aiSdkEmbedder(model, dimension)` |
+| `model` | none | AI SDK language model, needed only for `answer()` |
+| `chunker` | auto | One chunker for everything. If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
+| `parsers` | `[]` | Extra parsers, tried before the built-in text/Markdown/HTML parser |
+| `reranker` | none | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`) |
+| `retrieval` | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates` |
+| `ingest` | see below | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook |
+| `prompt` | built-in | `({ question, context, hits }) => string` |
+| `system` | built-in | System prompt for `answer()`; `null` sends none |
+| `formatContext` | built-in | Turns hits into the numbered context string (`[1] title\ntext`) |
+
+### Methods
+
+```ts
+await rag.init();                     // creates the collection; idempotent, also called lazily
+
+await rag.ingest([
+  { docId: 'leave', input: { kind: 'text', text: '...' }, metadata: { tenantId: 't1', tags: ['hr'] } },
+  { docId: 'faq', input: { kind: 'file', data: bytes, filename: 'faq.md' } },
+]);                                   // → [{ docId, chunks, skipped, durationMs }]
+
+await rag.remove(['leave']);          // deletes a document and all its chunks
+
+const hits = await rag.retrieve('annual leave', { topK: 5, filter: { must: { tenantId: 't1' } } });
+
+const { sources, textStream, text } = await rag.answer('How many leave days?');
+for await (const delta of textStream) process.stdout.write(delta);
+
+await rag.health();                   // → { ok, store, error? }
+await rag.close();
+```
+
+### Ingest pipeline
+
+One `rag.ingest()` call runs every step and is safe to repeat for the same document:
+
+1. **Parse**: the first parser whose `supports()` matches. The core handles text, Markdown and HTML (inline, or files with `.txt`, `.md`, `.html` extensions or matching MIME types).
+2. **Normalize**: line endings, control characters, repeated spaces and blank lines.
+3. **Check for changes**: a SHA-256 `contentHash` of the normalized text and metadata. If it matches the stored version, the document is skipped with no embedding cost. Pass `force: true` to re-ingest anyway. This needs a store with `fetchByFilter`; without it, documents are always re-ingested.
+4. **Chunk**: `RecursiveChunker` (800 tokens, 100 overlap) or `MarkdownChunker` (splits at headings, prefixes a breadcrumb like `[Handbook > Leave > Annual leave]`).
+5. **Embed**: batches of 64 with retry and limited concurrency. If embedding fails, the stored version is left untouched.
+6. **Replace**: old chunks are deleted (no orphans when a document gets shorter), then new ones are upserted.
+7. **Report**: returns `{ docId, chunks, skipped, durationMs }` and calls `onIngested`.
+
+Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkIndex`, `contentHash`, `ingestedAt` and `source`; user metadata cannot override these reserved keys.
+
+### Filters
+
+`Filter` is small and DB-neutral; every adapter must implement the same semantics (checked by the contract tests):
+
+```ts
+{ must: { tenantId: 't1' } }               // equals
+{ must: { tenantId: ['t1', 't2'] } }       // any of
+{ must: { tags: 'hr' } }                   // array metadata contains
+{ mustNot: { status: 'draft' } }           // excludes; chunks without the key pass
+```
+
+Keys are ANDed; a missing key never matches `must`; an empty array matches nothing.
+
+### Chunkers
+
+```ts
+new RecursiveChunker({ size: 800, overlap: 100, lengthFunction, separators });
+new MarkdownChunker({ size: 800, overlap: 100, breadcrumb: true, maxHeadingDepth: 6 });
+```
+
+Sizes are measured in tokens, approximated as 4 characters per token. Pass a real tokenizer as `lengthFunction` for exact budgets.
+
+### Errors
+
+The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL` or `ADAPTER_ERROR`.
+
+## Hono integration (`@aliusmn/hono-rag`)
+
+Optional. Mounts the core as HTTP routes in a Hono app.
+
+```bash
+pnpm add @aliusmn/hono-rag hono
+```
+
+```ts
+import { Hono } from 'hono';
+import { bearerAuth } from 'hono/bearer-auth';
+import { ragRoutes } from '@aliusmn/hono-rag';
+import { rag } from './rag';
+
+const app = new Hono();
+app.route('/rag', ragRoutes(rag, {
+  auth: bearerAuth({ token: process.env.RAG_ADMIN_TOKEN! }),
+  authFor: ['ingest', 'delete'],
+}));
+
+export default app;
+```
+
+```bash
+curl -X POST localhost:3000/rag/ingest -H "authorization: Bearer $RAG_ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"docId":"leave-policy","text":"# Leave\nEmployees get 12 days of annual leave.","format":"markdown"}'
+
+curl -N -X POST localhost:3000/rag/ask -H 'content-type: application/json' \
+  -d '{"question":"How many days of annual leave do I get?"}'
+```
+
+### Routes from `ragRoutes(rag, options)`
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| `POST` | `/ingest` | `{ docId, text, format?, metadata?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }` |
+| `DELETE` | `/documents/:docId` | – | `204` |
+| `POST` | `/search` | `{ query, topK?, minScore?, filter? }` (topK ≤ 50) | `200 { hits }` |
+| `POST` | `/ask` | `{ question, topK?, minScore?, filter?, stream? }` | SSE stream, or JSON with `stream: false` |
+| `GET` | `/health` | – | `200 { ok, store }` or `503` |
+
+`/ask` streams Server-Sent Events: one `sources` event (the hits, JSON), then `delta` events (JSON-encoded text pieces), then `done` (`{ text }`). If the model fails mid-answer the stream ends with an `error` event instead of `done`. With `stream: false` the response is `{ answer, sources }`.
+
+### Options
+
+```ts
+ragRoutes(rag, {
+  routes: { delete: false },               // turn routes off (all on by default)
+  auth: bearerAuth({ token }),             // any Hono middleware
+  authFor: ['ingest', 'delete'],           // default when auth is set: everything except health
+  maxUploadBytes: 20 * 1024 * 1024,        // body limit for /ingest (default 20 MiB)
+  maxQueryBytes: 64 * 1024,                // body limit for /search and /ask (default 64 KiB)
+});
+```
+
+### Error responses
+
+All errors share one shape:
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request body is invalid", "issues": [{ "path": ["topK"], "message": "..." }] } }
+```
+
+| Status | Codes |
+| --- | --- |
+| 400 | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_INPUT` |
+| 401 | from your `auth` middleware |
+| 413 | `PAYLOAD_TOO_LARGE` |
+| 415 | `NO_PARSER` |
+| 501 | `NO_MODEL` |
+| 500 | `INTERNAL_ERROR` (details are logged server-side, never returned) |
+
+### Middleware for your own routes
+
+```ts
+import { ragMiddleware, type RagVariables } from '@aliusmn/hono-rag';
+
+const app = new Hono<{ Variables: RagVariables }>();
+app.use('/chat/*', ragMiddleware(rag));
+
+app.post('/chat/support', async (c) => {
+  const { message } = await c.req.json<{ message: string }>();
+  const hits = await c.var.rag.retrieve(message, { topK: 4 });
+  // combine with your own agent, tools or prompt
+});
+```
+
+## Writing a vector store adapter
+
+Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `ping`, `close`) and run the shared contract suite with Vitest:
+
+```ts
+import { runVectorStoreContract } from '@aliusmn/rag-core/testing';
+
+runVectorStoreContract(() => new MyWeaviateStore({ /* ... */ }), {
+  timeoutMs: 10_000,
+  cleanup: async (store) => { /* drop the test collection */ },
+});
+```
+
+The suite checks idempotent `init`, metadata round-trips, ranking, `topK`/`minScore`, upsert-overwrite, all filter rules, deletes and the optional methods. `MemoryStore` passes it and is a good reference implementation.
+
+## Development
+
+Requirements: Node.js 22+, pnpm 11.
+
+```bash
+pnpm install
+pnpm build        # tsup → ESM + .d.ts for every package
+pnpm test         # Vitest, all packages
+pnpm typecheck
+```
+
+```
+packages/
+  core/           @aliusmn/rag-core
+  store-memory/   @aliusmn/rag-store-memory
+  hono/           @aliusmn/hono-rag
+.changeset/       Changesets config
+```
+
+Notes:
+
+- **TypeScript is pinned to 6.x.** TypeScript 7 does not ship the compiler API that tsup needs to generate `.d.ts` files.
+- `rag-core` and `hono-rag` avoid Node-only APIs (hashing uses Web Crypto), so they run on Node, Bun, Deno and Cloudflare Workers.
+- `hono`, `ai` and DB drivers are peer dependencies, so your project uses one version of each.
+
+### Releasing
+
+```bash
+pnpm changeset            # record the change and bump type
+pnpm version-packages     # bump versions, write CHANGELOGs
+pnpm release              # build and publish changed packages
+```
+
+While on `0.x`, changes to the `VectorStore` interface are minor bumps; from `1.0` they are major.

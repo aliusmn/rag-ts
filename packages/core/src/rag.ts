@@ -1,0 +1,319 @@
+import { streamText, type LanguageModel } from 'ai';
+import { MarkdownChunker } from './chunkers/markdown.js';
+import { RecursiveChunker } from './chunkers/recursive.js';
+import { RagError } from './errors.js';
+import { textParser } from './parsers/builtin.js';
+import type {
+  AnswerOptions,
+  AnswerResult,
+  Chunk,
+  ChunkWithVector,
+  Chunker,
+  Embedder,
+  IngestDocument,
+  IngestResult,
+  Metadata,
+  ParsedSection,
+  Parser,
+  PromptInput,
+  Reranker,
+  RetrieveOptions,
+  SearchHit,
+  VectorStore,
+} from './types.js';
+import { chunkArray, mapWithConcurrency, withRetry } from './util/async.js';
+import { sha256Hex, stableStringify } from './util/hash.js';
+import { normalizeText } from './util/normalize.js';
+
+export interface IngestConfig {
+  /** Chunks per embedding call. Default 64. */
+  batchSize?: number;
+  /** Embedding calls in flight at once. Default 2. */
+  concurrency?: number;
+  /** Retries per failed embedding batch (exponential backoff). Default 3. */
+  retries?: number;
+  /** Delay before the first retry. Default 500 ms. */
+  retryDelayMs?: number;
+  /** Called after every document, including skipped ones. */
+  onIngested?: (result: IngestResult) => void | Promise<void>;
+}
+
+export interface RetrievalConfig {
+  /** Default number of chunks returned. Default 5. */
+  topK?: number;
+  /** Default minimum similarity score. Default: none. */
+  minScore?: number;
+  /** Candidates fetched before reranking. Default `topK * 4`. Only used with a reranker. */
+  rerankCandidates?: number;
+}
+
+export interface RagConfig {
+  store: VectorStore;
+  embedder: Embedder;
+  /** Language model used by `answer()`. Optional if you only ingest/retrieve. */
+  model?: LanguageModel;
+  /**
+   * Chunker for every document. When omitted, Markdown/HTML sections use
+   * `MarkdownChunker` and everything else `RecursiveChunker` (800 tokens, 100 overlap).
+   */
+  chunker?: Chunker;
+  /** Extra parsers, tried in order before the built-in text/Markdown/HTML parser. */
+  parsers?: Parser[];
+  reranker?: Reranker;
+  retrieval?: RetrievalConfig;
+  ingest?: IngestConfig;
+  /** Builds the user prompt for `answer()`. */
+  prompt?: (input: PromptInput) => string;
+  /** System prompt for `answer()`. `null` sends none. */
+  system?: string | null;
+  /** Formats retrieved chunks into the `context` string given to `prompt`. */
+  formatContext?: (hits: SearchHit[]) => string;
+}
+
+export interface Rag {
+  readonly store: VectorStore;
+  readonly embedder: Embedder;
+  /** Creates the collection/table. Idempotent; other methods call it lazily if needed. */
+  init(): Promise<void>;
+  ingest(doc: IngestDocument): Promise<IngestResult>;
+  ingest(docs: IngestDocument[]): Promise<IngestResult[]>;
+  /** Deletes documents and all their chunks. */
+  remove(docIds: string | string[]): Promise<void>;
+  /** Retrieval only, no LLM. */
+  retrieve(query: string, opts?: RetrieveOptions): Promise<SearchHit[]>;
+  /** Retrieval + streamed LLM answer. */
+  answer(question: string, opts?: AnswerOptions): Promise<AnswerResult>;
+  /** Checks that the vector store is reachable. */
+  health(): Promise<{ ok: boolean; store: string; error?: string }>;
+  close(): Promise<void>;
+}
+
+/** Metadata keys the core sets on every chunk; user metadata cannot override them. */
+export const RESERVED_METADATA_KEYS = ['docId', 'chunkIndex', 'contentHash', 'ingestedAt'] as const;
+
+export const DEFAULT_SYSTEM_PROMPT =
+  'You answer questions using only the provided context. ' +
+  'If the context does not contain the answer, say that you could not find it in the documents. ' +
+  'Cite the sources you used by their number, like [1]. ' +
+  'Answer in the same language as the question.';
+
+export function defaultPrompt({ question, context }: PromptInput): string {
+  return `Context:\n${context || '(no relevant documents found)'}\n\nQuestion: ${question}`;
+}
+
+export function defaultFormatContext(hits: SearchHit[]): string {
+  return hits
+    .map((h, i) => {
+      const label = h.metadata.title ?? h.metadata.source ?? h.docId;
+      return `[${i + 1}] ${String(label)}\n${h.text}`;
+    })
+    .join('\n\n');
+}
+
+export function createRag(config: RagConfig): Rag {
+  const { store, embedder } = config;
+  const parsers: Parser[] = [...(config.parsers ?? []), textParser()];
+  const recursive = new RecursiveChunker();
+  const markdown = new MarkdownChunker();
+  const ingestCfg = {
+    batchSize: config.ingest?.batchSize ?? 64,
+    concurrency: config.ingest?.concurrency ?? 2,
+    retries: config.ingest?.retries ?? 3,
+    retryDelayMs: config.ingest?.retryDelayMs ?? 500,
+  };
+  const retrievalCfg = { topK: config.retrieval?.topK ?? 5, minScore: config.retrieval?.minScore };
+
+  let initPromise: Promise<void> | undefined;
+  const init = () => {
+    initPromise ??= store.init({ dimension: embedder.dimension }).catch((err) => {
+      initPromise = undefined; // allow a retry after e.g. the DB comes up
+      throw err;
+    });
+    return initPromise;
+  };
+
+  const chunkerFor = (section: ParsedSection): Chunker =>
+    config.chunker ?? (section.metadata.format === 'markdown' ? markdown : recursive);
+
+  async function embedAll(texts: string[]): Promise<number[][]> {
+    const batches = chunkArray(texts, ingestCfg.batchSize);
+    const results = await mapWithConcurrency(batches, ingestCfg.concurrency, (batch) =>
+      withRetry(
+        async () => {
+          const vectors = await embedder.embedMany(batch);
+          if (vectors.length !== batch.length) {
+            throw new RagError('ADAPTER_ERROR', `Embedder returned ${vectors.length} vectors for ${batch.length} texts`);
+          }
+          return vectors;
+        },
+        { retries: ingestCfg.retries, baseDelayMs: ingestCfg.retryDelayMs },
+      ),
+    );
+    return results.flat();
+  }
+
+  async function ingestOne(doc: IngestDocument): Promise<IngestResult> {
+    const started = Date.now();
+    if (!doc.docId || typeof doc.docId !== 'string') {
+      throw new RagError('INVALID_INPUT', 'docId must be a non-empty string');
+    }
+    const parser = parsers.find((p) => p.supports(doc.input));
+    if (!parser) {
+      const what = doc.input.kind === 'file' ? `file "${doc.input.filename}"` : `input of kind "${doc.input.kind}"`;
+      throw new RagError('NO_PARSER', `No parser supports ${what}. Add one via createRag({ parsers }).`);
+    }
+
+    // 1-2. Parse + normalise.
+    const sections = (await parser.parse(doc.input))
+      .map((s) => ({ text: normalizeText(s.text), metadata: s.metadata }))
+      .filter((s) => s.text.length > 0);
+
+    // 3. Change detection: skip if the stored version has the same hash.
+    const contentHash = await sha256Hex(stableStringify({ sections, metadata: doc.metadata ?? {} }));
+    if (!doc.force && store.fetchByFilter) {
+      const [existing] = await store.fetchByFilter({ must: { docId: doc.docId } }, 1);
+      if (existing?.metadata.contentHash === contentHash) {
+        const result: IngestResult = { docId: doc.docId, chunks: 0, skipped: true, durationMs: Date.now() - started };
+        await config.ingest?.onIngested?.(result);
+        return result;
+      }
+    }
+
+    // 4. Chunk.
+    const source =
+      doc.metadata?.source ??
+      (doc.input.kind === 'file' ? doc.input.filename : doc.input.kind === 'url' ? doc.input.url : 'text');
+    const ingestedAt = new Date().toISOString();
+    const userMeta = stripReserved(doc.metadata ?? {});
+    const pieces = sections.flatMap((s) => chunkerFor(s).split(s.text, { ...s.metadata, source, ...userMeta }));
+    const chunks: Chunk[] = pieces.map((p, i) => ({
+      id: `${doc.docId}::${i}`,
+      docId: doc.docId,
+      text: p.text,
+      metadata: { ...stripReserved(p.metadata), docId: doc.docId, chunkIndex: i, contentHash, ingestedAt },
+    }));
+
+    // 5. Embed (before touching the store, so a failed embed leaves the old version intact).
+    const vectors = await embedAll(chunks.map((c) => c.text));
+    const withVectors: ChunkWithVector[] = chunks.map((c, i) => {
+      const vector = vectors[i]!;
+      if (vector.length !== embedder.dimension) {
+        throw new RagError(
+          'ADAPTER_ERROR',
+          `Embedder returned a ${vector.length}-dimensional vector, expected ${embedder.dimension}`,
+        );
+      }
+      return { ...c, vector };
+    });
+
+    // 6-7. Replace the old version: delete all its chunks, then upsert the new ones.
+    await store.deleteByDocId([doc.docId]);
+    for (const batch of chunkArray(withVectors, ingestCfg.batchSize)) await store.upsert(batch);
+
+    const result: IngestResult = {
+      docId: doc.docId,
+      chunks: chunks.length,
+      skipped: false,
+      durationMs: Date.now() - started,
+    };
+    await config.ingest?.onIngested?.(result);
+    return result;
+  }
+
+  async function ingest(doc: IngestDocument): Promise<IngestResult>;
+  async function ingest(docs: IngestDocument[]): Promise<IngestResult[]>;
+  async function ingest(docs: IngestDocument | IngestDocument[]): Promise<IngestResult | IngestResult[]> {
+    await init();
+    if (!Array.isArray(docs)) return ingestOne(docs);
+    const ids = new Set<string>();
+    for (const d of docs) {
+      if (ids.has(d.docId)) throw new RagError('INVALID_INPUT', `Duplicate docId "${d.docId}" in one ingest call`);
+      ids.add(d.docId);
+    }
+    const results: IngestResult[] = [];
+    for (const d of docs) results.push(await ingestOne(d));
+    return results;
+  }
+
+  async function retrieve(query: string, opts: RetrieveOptions = {}): Promise<SearchHit[]> {
+    if (!query.trim()) throw new RagError('INVALID_INPUT', 'query must not be empty');
+    await init();
+    const topK = opts.topK ?? retrievalCfg.topK;
+    const minScore = opts.minScore ?? retrievalCfg.minScore;
+    const vector = await embedder.embedQuery(query);
+    const candidates = config.reranker ? Math.max(topK, config.retrieval?.rerankCandidates ?? topK * 4) : topK;
+    const hits = await store.search(vector, {
+      topK: candidates,
+      ...(opts.filter ? { filter: opts.filter } : {}),
+      ...(minScore !== undefined ? { minScore } : {}),
+    });
+    return config.reranker ? config.reranker.rerank(query, hits, topK) : hits;
+  }
+
+  async function answer(question: string, opts: AnswerOptions = {}): Promise<AnswerResult> {
+    if (!config.model) throw new RagError('NO_MODEL', 'answer() needs a `model` in createRag()');
+    const hits = await retrieve(question, opts);
+    const context = (config.formatContext ?? defaultFormatContext)(hits);
+    const prompt = (config.prompt ?? defaultPrompt)({ question, context, hits });
+    const baseSystem = config.system === undefined ? DEFAULT_SYSTEM_PROMPT : config.system;
+    const system = [baseSystem, opts.system].filter(Boolean).join('\n\n');
+
+    // The AI SDK reports provider errors via `onError` and then just ends `textStream`,
+    // which would look like a complete (but truncated) answer. Re-raise them instead.
+    let streamError: unknown;
+    const result = streamText({
+      model: config.model,
+      prompt,
+      ...(system ? { system } : {}),
+      ...(opts.abortSignal ? { abortSignal: opts.abortSignal } : {}),
+      onError: ({ error }) => {
+        streamError ??= error;
+      },
+    });
+
+    async function* textStream(): AsyncIterable<string> {
+      for await (const delta of result.textStream) yield delta;
+      if (streamError !== undefined) throw streamError;
+    }
+    const text = Promise.resolve(result.text).then((t) => {
+      if (streamError !== undefined) throw streamError;
+      return t;
+    });
+    text.catch(() => {}); // avoid an unhandled rejection if the caller only reads textStream
+
+    return { sources: hits, textStream: textStream(), text };
+  }
+
+  return {
+    store,
+    embedder,
+    init,
+    ingest,
+    async remove(docIds) {
+      const ids = Array.isArray(docIds) ? docIds : [docIds];
+      if (ids.length === 0) return;
+      await init();
+      await store.deleteByDocId(ids);
+    },
+    retrieve,
+    answer,
+    async health() {
+      try {
+        await init();
+        await store.ping?.();
+        return { ok: true, store: store.name };
+      } catch (err) {
+        return { ok: false, store: store.name, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    async close() {
+      await store.close?.();
+    },
+  };
+}
+
+function stripReserved(meta: Metadata): Metadata {
+  const out: Metadata = { ...meta };
+  for (const k of RESERVED_METADATA_KEYS) delete out[k];
+  return out;
+}

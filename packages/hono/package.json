@@ -1,0 +1,33 @@
+{
+  "name": "@aliusmn/hono-rag",
+  "version": "0.0.0",
+  "description": "Hono middleware and ready-made routes for @aliusmn/rag-core",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@aliusmn/rag-core": "workspace:^",
+    "hono": "^5"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@aliusmn/rag-core": "workspace:^",
+    "@aliusmn/rag-store-memory": "workspace:^",
+    "ai": "^7.1.5",
+    "hono": "^5.0.2"
+  }
+}

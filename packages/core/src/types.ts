@@ -1,0 +1,143 @@
+// Public interfaces of rag-core. Every adapter (vector store, embedder, parser,
+// reranker) implements one of these; the core never imports a concrete driver.
+
+export type MetadataValue = string | number | boolean | string[];
+export type Metadata = Record<string, MetadataValue>;
+
+export interface Chunk {
+  /** `${docId}::${index}`, stable so re-ingesting a document overwrites its chunks. */
+  id: string;
+  docId: string;
+  text: string;
+  /** Source, title, tenant, tags, ... Always contains `docId`, `chunkIndex` and `contentHash`. */
+  metadata: Metadata;
+}
+
+/**
+ * A deliberately small, DB-neutral filter. Each adapter translates it to its own
+ * query language (Qdrant payload filter, SQL `WHERE`, ...).
+ *
+ * Semantics, per key (all keys are ANDed):
+ * - `must[key] = scalar`   → metadata[key] equals it (or, if metadata[key] is an array, contains it)
+ * - `must[key] = array`    → metadata[key] matches ANY of the values (same rule as above)
+ * - `mustNot[key] = scalar`→ metadata[key] does not equal / contain it (missing keys pass)
+ */
+export interface Filter {
+  must?: Record<string, string | number | boolean | Array<string | number>>;
+  mustNot?: Record<string, string | number | boolean>;
+}
+
+export interface SearchHit extends Chunk {
+  score: number;
+}
+
+export type ChunkWithVector = Chunk & { vector: number[] };
+
+export interface SearchOptions {
+  topK: number;
+  filter?: Filter;
+  minScore?: number;
+}
+
+// 1. Vector store: the only part that knows about Qdrant / pgvector / etc.
+export interface VectorStore {
+  readonly name: string;
+  /** Create the collection/table if missing. Must be idempotent. */
+  init(opts: { dimension: number }): Promise<void>;
+  upsert(chunks: ChunkWithVector[]): Promise<void>;
+  /** Results sorted by score, highest first. Higher score = more similar. */
+  search(vector: number[], opts: SearchOptions): Promise<SearchHit[]>;
+  deleteByDocId(docIds: string[]): Promise<void>;
+  deleteByFilter?(filter: Filter): Promise<void>;
+  /** Used for change detection and (later) context expansion. */
+  fetchByFilter?(filter: Filter, limit: number): Promise<Chunk[]>;
+  /** Lightweight connectivity check used by `GET /health`. */
+  ping?(): Promise<void>;
+  close?(): Promise<void>;
+}
+
+// 2. Embedder: usually wrapped from a Vercel AI SDK model via `aiSdkEmbedder`.
+export interface Embedder {
+  readonly dimension: number;
+  /** Optional model identifier, stored for consistency checks. */
+  readonly modelId?: string;
+  embedMany(texts: string[]): Promise<number[][]>;
+  embedQuery(text: string): Promise<number[]>;
+}
+
+// 3. Chunker: splits text into pieces.
+export interface ChunkPiece {
+  text: string;
+  metadata: Metadata;
+}
+export interface Chunker {
+  split(text: string, meta: Metadata): ChunkPiece[];
+}
+
+// 4. Parser: turns a source (text, file, URL) into text sections.
+export type ParserInput =
+  | { kind: 'text'; text: string; format?: 'text' | 'markdown' | 'html' }
+  | { kind: 'file'; data: Uint8Array; filename: string; mimeType?: string }
+  | { kind: 'url'; url: string };
+
+export interface ParsedSection {
+  text: string;
+  metadata: Metadata;
+}
+
+export interface Parser {
+  readonly name?: string;
+  supports(input: ParserInput): boolean;
+  parse(input: ParserInput): Promise<ParsedSection[]>;
+}
+
+// 5. Reranker (optional): reorders search results.
+export interface Reranker {
+  rerank(query: string, hits: SearchHit[], topN: number): Promise<SearchHit[]>;
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline types
+
+export interface IngestDocument {
+  docId: string;
+  input: ParserInput;
+  metadata?: Metadata;
+  /** Re-ingest even if the content hash did not change. */
+  force?: boolean;
+}
+
+export interface IngestResult {
+  docId: string;
+  chunks: number;
+  skipped: boolean;
+  durationMs: number;
+}
+
+export interface RetrieveOptions {
+  topK?: number;
+  filter?: Filter;
+  minScore?: number;
+}
+
+export interface PromptInput {
+  question: string;
+  /** Numbered, formatted context built from the retrieved chunks. */
+  context: string;
+  hits: SearchHit[];
+}
+
+export interface AnswerOptions extends RetrieveOptions {
+  /** Extra system instructions appended to the default system prompt. */
+  system?: string;
+  abortSignal?: AbortSignal;
+}
+
+export interface AnswerResult {
+  /** The chunks the answer was grounded on, in the order they were numbered in the context. */
+  sources: SearchHit[];
+  /** Streamed answer text. Can be consumed once. */
+  textStream: AsyncIterable<string>;
+  /** Resolves to the full answer text once the stream has finished. */
+  text: Promise<string>;
+}

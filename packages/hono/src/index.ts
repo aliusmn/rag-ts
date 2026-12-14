@@ -1,0 +1,164 @@
+import type { Filter, Rag, SearchHit } from '@aliusmn/rag-core';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { createMiddleware } from 'hono/factory';
+import { streamSSE } from 'hono/streaming';
+import type { z } from 'zod';
+import { errorJson, handleError, validationError } from './errors.js';
+import { askBodySchema, ingestBodySchema, searchBodySchema } from './schemas.js';
+
+export type { ErrorBody } from './errors.js';
+export { handleError } from './errors.js';
+export * from './schemas.js';
+
+/** Context variables set by `ragMiddleware`. */
+export type RagVariables = { rag: Rag };
+
+/** Puts the RAG instance on the context as `c.var.rag`, for your own routes. */
+export function ragMiddleware(rag: Rag): MiddlewareHandler<{ Variables: RagVariables }> {
+  return createMiddleware<{ Variables: RagVariables }>(async (c, next) => {
+    c.set('rag', rag);
+    await next();
+  });
+}
+
+export type RagRouteName = 'ingest' | 'search' | 'ask' | 'delete' | 'health';
+
+export interface RagRoutesOptions {
+  /** Turn routes off. All are on by default. */
+  routes?: Partial<Record<RagRouteName, boolean>>;
+  /** Any Hono middleware, e.g. `bearerAuth({ token })`. */
+  auth?: MiddlewareHandler;
+  /**
+   * Routes that require `auth`. Default when `auth` is set: every route except `health`.
+   */
+  authFor?: RagRouteName[];
+  /** Max request body for ingest, in bytes. Default 20 MiB. */
+  maxUploadBytes?: number;
+  /** Max request body for search/ask, in bytes. Default 64 KiB. */
+  maxQueryBytes?: number;
+}
+
+const DEFAULT_MAX_UPLOAD = 20 * 1024 * 1024;
+const DEFAULT_MAX_QUERY = 64 * 1024;
+
+/**
+ * Sub-app with ready-made routes:
+ *
+ *   app.route('/rag', ragRoutes(rag, { auth: bearerAuth({ token }), authFor: ['ingest', 'delete'] }))
+ *
+ * POST /ingest · DELETE /documents/:docId · POST /search · POST /ask (SSE) · GET /health
+ */
+export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
+  const app = new Hono();
+  app.onError(handleError);
+
+  const enabled = (r: RagRouteName) => opts.routes?.[r] !== false;
+  const authFor = new Set<RagRouteName>(opts.authFor ?? ['ingest', 'search', 'ask', 'delete']);
+  const noop: MiddlewareHandler = async (_c, next) => {
+    await next();
+  };
+  const guard = (r: RagRouteName): MiddlewareHandler => (opts.auth && authFor.has(r) ? opts.auth : noop);
+  const tooLarge = (c: Context) => errorJson(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body is too large');
+  const uploadLimit = bodyLimit({ maxSize: opts.maxUploadBytes ?? DEFAULT_MAX_UPLOAD, onError: tooLarge });
+  const queryLimit = bodyLimit({ maxSize: opts.maxQueryBytes ?? DEFAULT_MAX_QUERY, onError: tooLarge });
+
+  if (enabled('ingest')) {
+    app.post('/ingest', guard('ingest'), uploadLimit, async (c) => {
+      const body = await parseJson(c, ingestBodySchema);
+      if (body instanceof Response) return body;
+      const docs = 'documents' in body ? body.documents : [body];
+      const results = await rag.ingest(
+        docs.map((d) => ({
+          docId: d.docId,
+          input: { kind: 'text' as const, text: d.text, ...(d.format ? { format: d.format } : {}) },
+          ...(d.metadata ? { metadata: d.metadata } : {}),
+          ...(d.force ? { force: true } : {}),
+        })),
+      );
+      return c.json({ results });
+    });
+  }
+
+  if (enabled('delete')) {
+    app.delete('/documents/:docId', guard('delete'), async (c) => {
+      const docId = c.req.param('docId');
+      if (!docId) return errorJson(c, 400, 'VALIDATION_ERROR', 'docId is required');
+      await rag.remove(docId);
+      return c.body(null, 204);
+    });
+  }
+
+  if (enabled('search')) {
+    app.post('/search', guard('search'), queryLimit, async (c) => {
+      const body = await parseJson(c, searchBodySchema);
+      if (body instanceof Response) return body;
+      const hits = await rag.retrieve(body.query, retrieveOpts(body));
+      return c.json({ hits: hits.map(serializeHit) });
+    });
+  }
+
+  if (enabled('ask')) {
+    app.post('/ask', guard('ask'), queryLimit, async (c) => {
+      const body = await parseJson(c, askBodySchema);
+      if (body instanceof Response) return body;
+      const result = await rag.answer(body.question, { ...retrieveOpts(body), abortSignal: c.req.raw.signal });
+      const sources = result.sources.map(serializeHit);
+
+      if (body.stream === false) {
+        return c.json({ answer: await result.text, sources });
+      }
+
+      // SSE: `sources` first (so the UI can show them right away), then `delta`s, then `done`.
+      return streamSSE(c, async (stream) => {
+        await stream.writeSSE({ event: 'sources', data: JSON.stringify(sources) });
+        try {
+          let text = '';
+          for await (const delta of result.textStream) {
+            text += delta;
+            await stream.writeSSE({ event: 'delta', data: JSON.stringify(delta) });
+          }
+          await stream.writeSSE({ event: 'done', data: JSON.stringify({ text }) });
+        } catch (err) {
+          console.error('[hono-rag] /ask stream failed', err);
+          await stream.writeSSE({
+            event: 'error',
+            data: JSON.stringify({ code: 'STREAM_ERROR', message: 'Answer generation failed' }),
+          });
+        }
+      });
+    });
+  }
+
+  if (enabled('health')) {
+    app.get('/health', guard('health'), async (c) => {
+      const h = await rag.health();
+      return c.json(h.ok ? { ok: true, store: h.store } : { ok: false, store: h.store }, h.ok ? 200 : 503);
+    });
+  }
+
+  return app;
+}
+
+async function parseJson<S extends z.ZodType>(c: Context, schema: S): Promise<z.infer<S> | Response> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    return errorJson(c, 400, 'INVALID_JSON', 'Request body must be valid JSON');
+  }
+  const parsed = schema.safeParse(raw);
+  return parsed.success ? parsed.data : validationError(c, parsed.error);
+}
+
+function retrieveOpts(body: { topK?: number | undefined; minScore?: number | undefined; filter?: Filter | undefined }) {
+  return {
+    ...(body.topK !== undefined ? { topK: body.topK } : {}),
+    ...(body.minScore !== undefined ? { minScore: body.minScore } : {}),
+    ...(body.filter ? { filter: body.filter } : {}),
+  };
+}
+
+function serializeHit(h: SearchHit) {
+  return { id: h.id, docId: h.docId, text: h.text, score: h.score, metadata: h.metadata };
+}

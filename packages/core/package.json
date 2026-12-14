@@ -1,0 +1,37 @@
+{
+  "name": "@aliusmn/rag-core",
+  "version": "0.0.0",
+  "description": "Framework-agnostic RAG core: interfaces, chunkers, ingest and query pipeline",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts src/testing.ts --format esm --dts --clean",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "ai": "^7",
+    "vitest": ">=3"
+  },
+  "peerDependenciesMeta": {
+    "vitest": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "ai": "^7.1.5",
+    "vitest": "^5.1.2"
+  }
+}
