@@ -69,55 +69,79 @@ export function runVectorStoreContract(
       expect(store.name.length).toBeGreaterThan(0);
     });
 
-    it('init is idempotent', async () => {
-      await store.upsert([chunk('a', 0, vec(dim, 0))]);
-      await store.init({ dimension: dim });
-      const hits = await store.search(vec(dim, 0), { topK: 5 });
-      expect(hits.map((h) => h.id)).toEqual(['a::0']);
-    }, t);
+    it(
+      'init is idempotent',
+      async () => {
+        await store.upsert([chunk('a', 0, vec(dim, 0))]);
+        await store.init({ dimension: dim });
+        const hits = await store.search(vec(dim, 0), { topK: 5 });
+        expect(hits.map((h) => h.id)).toEqual(['a::0']);
+      },
+      t,
+    );
 
-    it('returns an empty list from an empty store', async () => {
-      expect(await store.search(vec(dim, 0), { topK: 5 })).toEqual([]);
-    }, t);
+    it(
+      'returns an empty list from an empty store',
+      async () => {
+        expect(await store.search(vec(dim, 0), { topK: 5 })).toEqual([]);
+      },
+      t,
+    );
 
-    it('round-trips id, docId, text and metadata', async () => {
-      const meta = { title: 'Judul', page: 3, ocr: true, tags: ['hr', 'policy'] };
-      await store.upsert([chunk('doc-1', 0, vec(dim, 0), meta)]);
-      const [hit] = await store.search(vec(dim, 0), { topK: 1 });
-      expect(hit).toBeDefined();
-      expect(hit!.id).toBe('doc-1::0');
-      expect(hit!.docId).toBe('doc-1');
-      expect(hit!.text).toBe('doc-1 chunk 0');
-      expect(hit!.metadata).toMatchObject({ docId: 'doc-1', chunkIndex: 0, ...meta });
-      expect(hit).not.toHaveProperty('vector');
-    }, t);
+    it(
+      'round-trips id, docId, text and metadata',
+      async () => {
+        const meta = { title: 'Judul', page: 3, ocr: true, tags: ['hr', 'policy'] };
+        await store.upsert([chunk('doc-1', 0, vec(dim, 0), meta)]);
+        const [hit] = await store.search(vec(dim, 0), { topK: 1 });
+        expect(hit).toBeDefined();
+        expect(hit!.id).toBe('doc-1::0');
+        expect(hit!.docId).toBe('doc-1');
+        expect(hit!.text).toBe('doc-1 chunk 0');
+        expect(hit!.metadata).toMatchObject({ docId: 'doc-1', chunkIndex: 0, ...meta });
+        expect(hit).not.toHaveProperty('vector');
+      },
+      t,
+    );
 
-    it('ranks by similarity, highest score first, and honours topK', async () => {
-      await store.upsert([
-        chunk('far', 0, vec(dim, 2)),
-        chunk('near', 0, vec(dim, 0, 0.1)),
-        chunk('exact', 0, vec(dim, 0)),
-      ]);
-      const hits = await store.search(vec(dim, 0), { topK: 2 });
-      expect(hits.map((h) => h.docId)).toEqual(['exact', 'near']);
-      expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score);
-      expect(hits[0]!.score).toBeCloseTo(1, 3);
-    }, t);
+    it(
+      'ranks by similarity, highest score first, and honours topK',
+      async () => {
+        await store.upsert([
+          chunk('far', 0, vec(dim, 2)),
+          chunk('near', 0, vec(dim, 0, 0.1)),
+          chunk('exact', 0, vec(dim, 0)),
+        ]);
+        const hits = await store.search(vec(dim, 0), { topK: 2 });
+        expect(hits.map((h) => h.docId)).toEqual(['exact', 'near']);
+        expect(hits[0]!.score).toBeGreaterThan(hits[1]!.score);
+        expect(hits[0]!.score).toBeCloseTo(1, 3);
+      },
+      t,
+    );
 
-    it('applies minScore', async () => {
-      await store.upsert([chunk('exact', 0, vec(dim, 0)), chunk('orthogonal', 0, vec(dim, 2))]);
-      const hits = await store.search(vec(dim, 0), { topK: 5, minScore: 0.5 });
-      expect(hits.map((h) => h.docId)).toEqual(['exact']);
-    }, t);
+    it(
+      'applies minScore',
+      async () => {
+        await store.upsert([chunk('exact', 0, vec(dim, 0)), chunk('orthogonal', 0, vec(dim, 2))]);
+        const hits = await store.search(vec(dim, 0), { topK: 5, minScore: 0.5 });
+        expect(hits.map((h) => h.docId)).toEqual(['exact']);
+      },
+      t,
+    );
 
-    it('upsert overwrites a chunk with the same id', async () => {
-      await store.upsert([chunk('a', 0, vec(dim, 0), { v: 1 })]);
-      await store.upsert([{ ...chunk('a', 0, vec(dim, 0), { v: 2 }), text: 'updated' }]);
-      const hits = await store.search(vec(dim, 0), { topK: 5 });
-      expect(hits).toHaveLength(1);
-      expect(hits[0]!.text).toBe('updated');
-      expect(hits[0]!.metadata.v).toBe(2);
-    }, t);
+    it(
+      'upsert overwrites a chunk with the same id',
+      async () => {
+        await store.upsert([chunk('a', 0, vec(dim, 0), { v: 1 })]);
+        await store.upsert([{ ...chunk('a', 0, vec(dim, 0), { v: 2 }), text: 'updated' }]);
+        const hits = await store.search(vec(dim, 0), { topK: 5 });
+        expect(hits).toHaveLength(1);
+        expect(hits[0]!.text).toBe('updated');
+        expect(hits[0]!.metadata.v).toBe(2);
+      },
+      t,
+    );
 
     describe('filters', () => {
       beforeEach(async () => {
@@ -131,88 +155,140 @@ export function runVectorStoreContract(
       const ids = async (filter: Parameters<VectorStore['search']>[1]['filter']) =>
         (await store.search(vec(dim, 0), { topK: 10, ...(filter ? { filter } : {}) })).map((h) => h.docId).sort();
 
-      it('must: string equality', async () => {
-        expect(await ids({ must: { tenantId: 't1' } })).toEqual(['t1-a', 't1-b']);
-      }, t);
+      it(
+        'must: string equality',
+        async () => {
+          expect(await ids({ must: { tenantId: 't1' } })).toEqual(['t1-a', 't1-b']);
+        },
+        t,
+      );
 
-      it('must: number and boolean equality', async () => {
-        expect(await ids({ must: { year: 2025 } })).toEqual(['t1-b', 't2-a']);
-        expect(await ids({ must: { public: true } })).toEqual(['t1-a', 't2-a']);
-      }, t);
+      it(
+        'must: number and boolean equality',
+        async () => {
+          expect(await ids({ must: { year: 2025 } })).toEqual(['t1-b', 't2-a']);
+          expect(await ids({ must: { public: true } })).toEqual(['t1-a', 't2-a']);
+        },
+        t,
+      );
 
-      it('must: several keys are ANDed', async () => {
-        expect(await ids({ must: { tenantId: 't1', year: 2025 } })).toEqual(['t1-b']);
-      }, t);
+      it(
+        'must: several keys are ANDed',
+        async () => {
+          expect(await ids({ must: { tenantId: 't1', year: 2025 } })).toEqual(['t1-b']);
+        },
+        t,
+      );
 
-      it('must: an array value matches any of them', async () => {
-        expect(await ids({ must: { tenantId: ['t2', 'nope'] } })).toEqual(['t2-a']);
-        expect(await ids({ must: { year: [2024, 2025] } })).toEqual(['t1-a', 't1-b', 't2-a']);
-      }, t);
+      it(
+        'must: an array value matches any of them',
+        async () => {
+          expect(await ids({ must: { tenantId: ['t2', 'nope'] } })).toEqual(['t2-a']);
+          expect(await ids({ must: { year: [2024, 2025] } })).toEqual(['t1-a', 't1-b', 't2-a']);
+        },
+        t,
+      );
 
-      it('must: matches inside array-valued metadata', async () => {
-        expect(await ids({ must: { tags: 'hr' } })).toEqual(['t1-a']);
-        expect(await ids({ must: { tags: ['finance', 'hr'] } })).toEqual(['t1-a', 't1-b']);
-      }, t);
+      it(
+        'must: matches inside array-valued metadata',
+        async () => {
+          expect(await ids({ must: { tags: 'hr' } })).toEqual(['t1-a']);
+          expect(await ids({ must: { tags: ['finance', 'hr'] } })).toEqual(['t1-a', 't1-b']);
+        },
+        t,
+      );
 
-      it('must: a missing key never matches', async () => {
-        expect(await ids({ must: { nope: 'x' } })).toEqual([]);
-      }, t);
+      it(
+        'must: a missing key never matches',
+        async () => {
+          expect(await ids({ must: { nope: 'x' } })).toEqual([]);
+        },
+        t,
+      );
 
-      it('must: an empty array matches nothing', async () => {
-        expect(await ids({ must: { tenantId: [] } })).toEqual([]);
-      }, t);
+      it(
+        'must: an empty array matches nothing',
+        async () => {
+          expect(await ids({ must: { tenantId: [] } })).toEqual([]);
+        },
+        t,
+      );
 
-      it('mustNot: excludes matches, keeps chunks without the key', async () => {
-        expect(await ids({ mustNot: { tenantId: 't1' } })).toEqual(['t2-a']);
-        expect(await ids({ mustNot: { tags: 'hr' } })).toEqual(['t1-b', 't2-a']);
-      }, t);
+      it(
+        'mustNot: excludes matches, keeps chunks without the key',
+        async () => {
+          expect(await ids({ mustNot: { tenantId: 't1' } })).toEqual(['t2-a']);
+          expect(await ids({ mustNot: { tags: 'hr' } })).toEqual(['t1-b', 't2-a']);
+        },
+        t,
+      );
 
-      it('must and mustNot combine', async () => {
-        expect(await ids({ must: { tenantId: 't1' }, mustNot: { public: false } })).toEqual(['t1-a']);
-      }, t);
+      it(
+        'must and mustNot combine',
+        async () => {
+          expect(await ids({ must: { tenantId: 't1' }, mustNot: { public: false } })).toEqual(['t1-a']);
+        },
+        t,
+      );
     });
 
-    it('deleteByDocId removes every chunk of those documents only', async () => {
-      await store.upsert([
-        chunk('a', 0, vec(dim, 0)),
-        chunk('a', 1, vec(dim, 0, 0.1)),
-        chunk('ab', 0, vec(dim, 0, 0.2)),
-        chunk('b', 0, vec(dim, 1)),
-      ]);
-      await store.deleteByDocId(['a', 'missing']);
-      const hits = await store.search(vec(dim, 0), { topK: 10 });
-      expect(hits.map((h) => h.docId).sort()).toEqual(['ab', 'b']);
-      await store.deleteByDocId([]);
-      expect(await store.search(vec(dim, 0), { topK: 10 })).toHaveLength(2);
-    }, t);
+    it(
+      'deleteByDocId removes every chunk of those documents only',
+      async () => {
+        await store.upsert([
+          chunk('a', 0, vec(dim, 0)),
+          chunk('a', 1, vec(dim, 0, 0.1)),
+          chunk('ab', 0, vec(dim, 0, 0.2)),
+          chunk('b', 0, vec(dim, 1)),
+        ]);
+        await store.deleteByDocId(['a', 'missing']);
+        const hits = await store.search(vec(dim, 0), { topK: 10 });
+        expect(hits.map((h) => h.docId).sort()).toEqual(['ab', 'b']);
+        await store.deleteByDocId([]);
+        expect(await store.search(vec(dim, 0), { topK: 10 })).toHaveLength(2);
+      },
+      t,
+    );
 
-    it('fetchByFilter returns chunks without vectors, up to the limit (if implemented)', async () => {
-      if (!store.fetchByFilter) return;
-      await store.upsert([
-        chunk('a', 0, vec(dim, 0), { tenantId: 't1' }),
-        chunk('a', 1, vec(dim, 1), { tenantId: 't1' }),
-        chunk('b', 0, vec(dim, 2), { tenantId: 't2' }),
-      ]);
-      const all = await store.fetchByFilter({ must: { docId: 'a' } }, 10);
-      expect(all.map((c) => c.id).sort()).toEqual(['a::0', 'a::1']);
-      expect(all[0]).not.toHaveProperty('vector');
-      expect(await store.fetchByFilter({ must: { tenantId: 't1' } }, 1)).toHaveLength(1);
-      expect(await store.fetchByFilter({ must: { docId: 'zzz' } }, 10)).toEqual([]);
-    }, t);
+    it(
+      'fetchByFilter returns chunks without vectors, up to the limit (if implemented)',
+      async () => {
+        if (!store.fetchByFilter) return;
+        await store.upsert([
+          chunk('a', 0, vec(dim, 0), { tenantId: 't1' }),
+          chunk('a', 1, vec(dim, 1), { tenantId: 't1' }),
+          chunk('b', 0, vec(dim, 2), { tenantId: 't2' }),
+        ]);
+        const all = await store.fetchByFilter({ must: { docId: 'a' } }, 10);
+        expect(all.map((c) => c.id).sort()).toEqual(['a::0', 'a::1']);
+        expect(all[0]).not.toHaveProperty('vector');
+        expect(await store.fetchByFilter({ must: { tenantId: 't1' } }, 1)).toHaveLength(1);
+        expect(await store.fetchByFilter({ must: { docId: 'zzz' } }, 10)).toEqual([]);
+      },
+      t,
+    );
 
-    it('deleteByFilter removes only matching chunks (if implemented)', async () => {
-      if (!store.deleteByFilter) return;
-      await store.upsert([
-        chunk('a', 0, vec(dim, 0), { tenantId: 't1' }),
-        chunk('b', 0, vec(dim, 0, 0.1), { tenantId: 't2' }),
-      ]);
-      await store.deleteByFilter({ must: { tenantId: 't1' } });
-      expect((await store.search(vec(dim, 0), { topK: 10 })).map((h) => h.docId)).toEqual(['b']);
-    }, t);
+    it(
+      'deleteByFilter removes only matching chunks (if implemented)',
+      async () => {
+        if (!store.deleteByFilter) return;
+        await store.upsert([
+          chunk('a', 0, vec(dim, 0), { tenantId: 't1' }),
+          chunk('b', 0, vec(dim, 0, 0.1), { tenantId: 't2' }),
+        ]);
+        await store.deleteByFilter({ must: { tenantId: 't1' } });
+        expect((await store.search(vec(dim, 0), { topK: 10 })).map((h) => h.docId)).toEqual(['b']);
+      },
+      t,
+    );
 
-    it('ping resolves when the store is reachable (if implemented)', async () => {
-      if (!store.ping) return;
-      await expect(store.ping()).resolves.toBeUndefined();
-    }, t);
+    it(
+      'ping resolves when the store is reachable (if implemented)',
+      async () => {
+        if (!store.ping) return;
+        await expect(store.ping()).resolves.toBeUndefined();
+      },
+      t,
+    );
   });
 }

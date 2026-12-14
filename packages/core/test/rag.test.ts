@@ -4,8 +4,16 @@ import { RagError, aiSdkEmbedder, createRag, type Embedder } from '../src/index.
 import { fakeEmbedder, tinyStore } from './helpers.js';
 
 const docs = [
-  { docId: 'leave', input: { kind: 'text' as const, text: 'Employees get twelve days of annual leave per year.' }, metadata: { tenantId: 't1' } },
-  { docId: 'pay', input: { kind: 'text' as const, text: 'Salary is paid monthly on the 25th.' }, metadata: { tenantId: 't2' } },
+  {
+    docId: 'leave',
+    input: { kind: 'text' as const, text: 'Employees get twelve days of annual leave per year.' },
+    metadata: { tenantId: 't1' },
+  },
+  {
+    docId: 'pay',
+    input: { kind: 'text' as const, text: 'Salary is paid monthly on the 25th.' },
+    metadata: { tenantId: 't2' },
+  },
 ];
 
 function mockModel(text: string) {
@@ -34,10 +42,19 @@ describe('createRag: ingest', () => {
     const store = tinyStore();
     const rag = createRag({ store, embedder: fakeEmbedder() });
     const results = await rag.ingest(docs);
-    expect(results.map((r) => [r.docId, r.chunks, r.skipped])).toEqual([['leave', 1, false], ['pay', 1, false]]);
+    expect(results.map((r) => [r.docId, r.chunks, r.skipped])).toEqual([
+      ['leave', 1, false],
+      ['pay', 1, false],
+    ]);
     const chunk = store.rows.get('leave::0')!;
     expect(chunk.docId).toBe('leave');
-    expect(chunk.metadata).toMatchObject({ docId: 'leave', chunkIndex: 0, tenantId: 't1', source: 'text', format: 'text' });
+    expect(chunk.metadata).toMatchObject({
+      docId: 'leave',
+      chunkIndex: 0,
+      tenantId: 't1',
+      source: 'text',
+      format: 'text',
+    });
     expect(chunk.metadata.contentHash).toMatch(/^[0-9a-f]{64}$/);
     expect(typeof chunk.metadata.ingestedAt).toBe('string');
   });
@@ -62,7 +79,11 @@ describe('createRag: ingest', () => {
   it('does not let user metadata override reserved keys', async () => {
     const store = tinyStore();
     const rag = createRag({ store, embedder: fakeEmbedder() });
-    await rag.ingest({ docId: 'a', input: { kind: 'text', text: 'hello' }, metadata: { docId: 'evil', chunkIndex: 99 } });
+    await rag.ingest({
+      docId: 'a',
+      input: { kind: 'text', text: 'hello' },
+      metadata: { docId: 'evil', chunkIndex: 99 },
+    });
     expect(store.rows.get('a::0')!.metadata).toMatchObject({ docId: 'a', chunkIndex: 0 });
   });
 
@@ -84,7 +105,7 @@ describe('createRag: ingest', () => {
     let failures = 2;
     const flaky: Embedder = {
       dimension: inner.dimension,
-      embedQuery: inner.embedQuery,
+      embedQuery: (t) => inner.embedQuery(t),
       async embedMany(t) {
         if (failures-- > 0) throw new Error('rate limited');
         return inner.embedMany(t);
@@ -98,7 +119,13 @@ describe('createRag: ingest', () => {
     const store = tinyStore();
     const good = fakeEmbedder();
     await createRag({ store, embedder: good }).ingest(docs[0]!);
-    const broken: Embedder = { ...good, embedQuery: good.embedQuery, embedMany: async () => { throw new Error('down'); } };
+    const broken: Embedder = {
+      ...good,
+      embedQuery: (t) => good.embedQuery(t),
+      embedMany: async () => {
+        throw new Error('down');
+      },
+    };
     const rag = createRag({ store, embedder: broken, ingest: { retries: 0 } });
     await expect(rag.ingest({ ...docs[0]!, input: { kind: 'text', text: 'new text' } })).rejects.toThrow('down');
     expect(store.rows.get('leave::0')!.text).toContain('twelve days');
@@ -106,7 +133,10 @@ describe('createRag: ingest', () => {
 
   it('rejects a wrong vector dimension', async () => {
     const e = fakeEmbedder(8);
-    const rag = createRag({ store: tinyStore(), embedder: { ...e, dimension: 16, embedQuery: e.embedQuery, embedMany: e.embedMany } });
+    const rag = createRag({
+      store: tinyStore(),
+      embedder: { ...e, dimension: 16, embedQuery: (t) => e.embedQuery(t), embedMany: (t) => e.embedMany(t) },
+    });
     await expect(rag.ingest(docs[0]!)).rejects.toThrow(/8-dimensional/);
   });
 
@@ -124,7 +154,9 @@ describe('createRag: ingest', () => {
     const rag = createRag({
       store,
       embedder: fakeEmbedder(),
-      parsers: [{ supports: (i) => i.kind === 'file', parse: async () => [{ text: 'from pdf', metadata: { page: 1 } }] }],
+      parsers: [
+        { supports: (i) => i.kind === 'file', parse: async () => [{ text: 'from pdf', metadata: { page: 1 } }] },
+      ],
     });
     await rag.ingest({ docId: 'p', input: { kind: 'file', data: new Uint8Array([1]), filename: 'a.pdf' } });
     expect(store.rows.get('p::0')!.metadata).toMatchObject({ page: 1, source: 'a.pdf' });
@@ -169,7 +201,9 @@ describe('createRag: retrieve', () => {
   it('fetches extra candidates for the reranker', async () => {
     const store = tinyStore();
     const searchSpy = vi.spyOn(store, 'search');
-    const rerank = vi.fn(async (_q: string, hits: { docId: string }[], topN: number) => [...hits].reverse().slice(0, topN));
+    const rerank = vi.fn(async (_q: string, hits: { docId: string }[], topN: number) =>
+      [...hits].reverse().slice(0, topN),
+    );
     const rag = createRag({ store, embedder: fakeEmbedder(), reranker: { rerank: rerank as never } });
     await rag.ingest(docs);
     const hits = await rag.retrieve('annual leave', { topK: 1 });
@@ -214,7 +248,9 @@ describe('createRag: answer', () => {
       prompt: ({ question, context }) => `Q=${question}\nC=${context}`,
     });
     await rag.ingest(docs);
-    await (await rag.answer('salary')).text;
+    await (
+      await rag.answer('salary')
+    ).text;
     const prompt = model.doStreamCalls[0]!.prompt;
     expect(prompt.some((m) => m.role === 'system')).toBe(false);
     expect(JSON.stringify(prompt)).toContain('Q=salary');
@@ -260,7 +296,10 @@ describe('aiSdkEmbedder', () => {
     });
     const e = aiSdkEmbedder(model, 3);
     expect(e.modelId).toBe('mock-embed');
-    expect(await e.embedMany(['a', 'b'])).toEqual([[1, 0, 0], [1, 0, 0]]);
+    expect(await e.embedMany(['a', 'b'])).toEqual([
+      [1, 0, 0],
+      [1, 0, 0],
+    ]);
     expect(await e.embedQuery('a')).toEqual([1, 0, 0]);
     await expect(aiSdkEmbedder(model, 4).embedQuery('a')).rejects.toThrow(/3 dimensions/);
   });
@@ -269,7 +308,9 @@ describe('aiSdkEmbedder', () => {
 describe('createRag: health', () => {
   it('reports store failures', async () => {
     const store = tinyStore();
-    store.ping = async () => { throw new Error('connection refused'); };
+    store.ping = async () => {
+      throw new Error('connection refused');
+    };
     const rag = createRag({ store, embedder: fakeEmbedder() });
     expect(await rag.health()).toEqual({ ok: false, store: 'tiny', error: 'connection refused' });
   });

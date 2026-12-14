@@ -4,9 +4,15 @@ import { htmlToText } from './html.js';
 type Format = 'text' | 'markdown' | 'html';
 
 const EXT_FORMAT: Record<string, Format> = {
-  txt: 'text', text: 'text', log: 'text',
-  md: 'markdown', markdown: 'markdown', mdx: 'markdown',
-  html: 'html', htm: 'html', xhtml: 'html',
+  txt: 'text',
+  text: 'text',
+  log: 'text',
+  md: 'markdown',
+  markdown: 'markdown',
+  mdx: 'markdown',
+  html: 'html',
+  htm: 'html',
+  xhtml: 'html',
 };
 
 const MIME_FORMAT: Record<string, Format> = {

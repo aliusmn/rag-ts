@@ -59,7 +59,10 @@ export class RecursiveChunker implements Chunker {
     if (sep === '') return this.hardSplit(text);
 
     // Keep the separator attached to the preceding piece so joins are lossless.
-    const parts = text.split(sep).map((p, i, all) => (i < all.length - 1 ? p + sep : p)).filter((p) => p !== '');
+    const parts = text
+      .split(sep)
+      .map((p, i, all) => (i < all.length - 1 ? p + sep : p))
+      .filter((p) => p !== '');
 
     const out: string[] = [];
     let good: string[] = [];
@@ -80,7 +83,7 @@ export class RecursiveChunker implements Chunker {
 
   private merge(parts: string[]): string[] {
     const docs: string[] = [];
-    let current: string[] = [];
+    const current: string[] = [];
     let total = 0;
     for (const part of parts) {
       const l = this.len(part);

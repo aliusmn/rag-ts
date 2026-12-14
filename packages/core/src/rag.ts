@@ -142,7 +142,10 @@ export function createRag(config: RagConfig): Rag {
         async () => {
           const vectors = await embedder.embedMany(batch);
           if (vectors.length !== batch.length) {
-            throw new RagError('ADAPTER_ERROR', `Embedder returned ${vectors.length} vectors for ${batch.length} texts`);
+            throw new RagError(
+              'ADAPTER_ERROR',
+              `Embedder returned ${vectors.length} vectors for ${batch.length} texts`,
+            );
           }
           return vectors;
         },
@@ -271,12 +274,13 @@ export function createRag(config: RagConfig): Rag {
       },
     });
 
+    const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
     async function* textStream(): AsyncIterable<string> {
       for await (const delta of result.textStream) yield delta;
-      if (streamError !== undefined) throw streamError;
+      if (streamError !== undefined) throw asError(streamError);
     }
     const text = Promise.resolve(result.text).then((t) => {
-      if (streamError !== undefined) throw streamError;
+      if (streamError !== undefined) throw asError(streamError);
       return t;
     });
     text.catch(() => {}); // avoid an unhandled rejection if the caller only reads textStream

@@ -9,7 +9,9 @@ describe('MemoryStore specifics', () => {
     const s = new MemoryStore();
     await expect(s.search([1, 0], { topK: 1 })).rejects.toThrow(/init/);
     await s.init({ dimension: 2 });
-    await expect(s.upsert([{ id: 'a::0', docId: 'a', text: 'x', metadata: {}, vector: [1, 0, 0] }])).rejects.toThrow(/3 dimensions/);
+    await expect(s.upsert([{ id: 'a::0', docId: 'a', text: 'x', metadata: {}, vector: [1, 0, 0] }])).rejects.toThrow(
+      /3 dimensions/,
+    );
   });
 
   it('refuses to change dimension while holding data', async () => {

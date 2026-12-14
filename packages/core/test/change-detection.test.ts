@@ -86,7 +86,10 @@ describe('change detection (contentHash)', () => {
     const store = tinyStore();
     const rag = createRag({ store, embedder: fakeEmbedder() });
     await rag.ingest({ docId: 'a', input: { kind: 'text', text: 'content' } });
-    expect(await rag.ingest({ docId: 'a', input: { kind: 'text', text: '   ' } })).toMatchObject({ chunks: 0, skipped: false });
+    expect(await rag.ingest({ docId: 'a', input: { kind: 'text', text: '   ' } })).toMatchObject({
+      chunks: 0,
+      skipped: false,
+    });
     expect(store.rows.size).toBe(0);
   });
 });
@@ -109,7 +112,9 @@ describe('remove', () => {
   it('is a no-op for an empty list', async () => {
     const store = tinyStore();
     let called = false;
-    store.deleteByDocId = async () => { called = true; };
+    store.deleteByDocId = async () => {
+      called = true;
+    };
     await createRag({ store, embedder: fakeEmbedder() }).remove([]);
     expect(called).toBe(false);
   });

@@ -38,9 +38,7 @@ const retrieveFields = {
   filter: filterSchema.optional(),
 };
 
-export const searchBodySchema = z
-  .object({ query: z.string().trim().min(1).max(4000), ...retrieveFields })
-  .strict();
+export const searchBodySchema = z.object({ query: z.string().trim().min(1).max(4000), ...retrieveFields }).strict();
 
 export const askBodySchema = z
   .object({

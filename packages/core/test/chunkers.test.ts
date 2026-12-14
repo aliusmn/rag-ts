@@ -45,7 +45,11 @@ describe('RecursiveChunker', () => {
   });
 
   it('accepts a custom length function', () => {
-    const c = new RecursiveChunker({ size: 5, overlap: 0, lengthFunction: (t) => t.split(/\s+/).filter(Boolean).length });
+    const c = new RecursiveChunker({
+      size: 5,
+      overlap: 0,
+      lengthFunction: (t) => t.split(/\s+/).filter(Boolean).length,
+    });
     const chunks = c.splitText(words(12));
     expect(chunks.map((x) => x.split(' ').length)).toEqual([5, 5, 2]);
   });
@@ -79,7 +83,11 @@ describe('MarkdownChunker', () => {
       '[Handbook > Leave > Sick leave]\n### Sick leave\nBring a note.\n```\n# not a heading\n```',
       '[Handbook > Pay]\n## Pay\nPaid monthly.',
     ]);
-    expect(chunks[1]!.metadata).toEqual({ src: 'x', headingPath: ['Handbook', 'Leave', 'Annual leave'], heading: 'Annual leave' });
+    expect(chunks[1]!.metadata).toEqual({
+      src: 'x',
+      headingPath: ['Handbook', 'Leave', 'Annual leave'],
+      heading: 'Annual leave',
+    });
     expect(chunks[0]!.metadata).toEqual({ src: 'x' });
   });
 

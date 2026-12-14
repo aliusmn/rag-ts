@@ -17,9 +17,7 @@ export function matchesFilter(metadata: Metadata, filter: Filter | undefined): b
   if (!filter) return true;
   for (const [key, expected] of Object.entries(filter.must ?? {})) {
     const actual = metadata[key];
-    const ok = Array.isArray(expected)
-      ? expected.some((e) => valueMatches(actual, e))
-      : valueMatches(actual, expected);
+    const ok = Array.isArray(expected) ? expected.some((e) => valueMatches(actual, e)) : valueMatches(actual, expected);
     if (!ok) return false;
   }
   for (const [key, forbidden] of Object.entries(filter.mustNot ?? {})) {

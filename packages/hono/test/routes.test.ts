@@ -10,7 +10,8 @@ function embedder(): Embedder {
   const dim = 32;
   const vec = (t: string) => {
     const v = new Array<number>(dim).fill(0);
-    for (const w of t.toLowerCase().match(/\p{L}+/gu) ?? []) v[[...w].reduce((h, ch) => (h * 31 + ch.codePointAt(0)!) >>> 0, 7) % dim]! += 1;
+    for (const w of t.toLowerCase().match(/\p{L}+/gu) ?? [])
+      v[[...w].reduce((h, ch) => (h * 31 + ch.codePointAt(0)!) >>> 0, 7) % dim]! += 1;
     return v;
   };
   return { dimension: dim, embedMany: async (ts) => ts.map(vec), embedQuery: async (t) => vec(t) };
@@ -28,7 +29,10 @@ function model(deltas: string[], fail = false) {
         {
           type: 'finish',
           finishReason: { unified: fail ? 'error' : 'stop', raw: 'stop' },
-          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
         },
       ] as never),
     }),
@@ -47,7 +51,11 @@ function parseSSE(text: string) {
     .split(/\n\n+/)
     .map((block) => {
       const event = /^event: (.*)$/m.exec(block)?.[1];
-      const data = block.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('\n');
+      const data = block
+        .split('\n')
+        .filter((l) => l.startsWith('data: '))
+        .map((l) => l.slice(6))
+        .join('\n');
       return { event, data: data ? JSON.parse(data) : undefined };
     });
 }
@@ -64,7 +72,10 @@ beforeEach(() => {
 
 describe('POST /ingest', () => {
   it('ingests a single document', async () => {
-    const res = await app.request('/rag/ingest', json({ docId: 'leave', text: 'Annual leave is twelve days.', metadata: { tag: 'hr' } }));
+    const res = await app.request(
+      '/rag/ingest',
+      json({ docId: 'leave', text: 'Annual leave is twelve days.', metadata: { tag: 'hr' } }),
+    );
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.results).toEqual([expect.objectContaining({ docId: 'leave', chunks: 1, skipped: false })]);
@@ -72,12 +83,15 @@ describe('POST /ingest', () => {
   });
 
   it('ingests a list of documents, including markdown', async () => {
-    const res = await app.request('/rag/ingest', json({
-      documents: [
-        { docId: 'a', text: '# A\none\n# B\ntwo', format: 'markdown' },
-        { docId: 'b', text: 'plain' },
-      ],
-    }));
+    const res = await app.request(
+      '/rag/ingest',
+      json({
+        documents: [
+          { docId: 'a', text: '# A\none\n# B\ntwo', format: 'markdown' },
+          { docId: 'b', text: 'plain' },
+        ],
+      }),
+    );
     expect(res.status).toBe(200);
     expect((await res.json()).results.map((r: { chunks: number }) => r.chunks)).toEqual([2, 1]);
   });
@@ -97,13 +111,25 @@ describe('POST /ingest', () => {
   });
 
   it('returns 400 for malformed JSON', async () => {
-    const res = await app.request('/rag/ingest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{nope' });
+    const res = await app.request('/rag/ingest', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{nope',
+    });
     expect(res.status).toBe(400);
     expect((await res.json()).error.code).toBe('INVALID_JSON');
   });
 
   it('maps core INVALID_INPUT errors to 400', async () => {
-    const res = await app.request('/rag/ingest', json({ documents: [{ docId: 'a', text: 'x' }, { docId: 'a', text: 'y' }] }));
+    const res = await app.request(
+      '/rag/ingest',
+      json({
+        documents: [
+          { docId: 'a', text: 'x' },
+          { docId: 'a', text: 'y' },
+        ],
+      }),
+    );
     expect(res.status).toBe(400);
     expect((await res.json()).error.code).toBe('INVALID_INPUT');
   });
@@ -117,7 +143,9 @@ describe('POST /ingest', () => {
 
   it('hides internal errors behind a generic 500', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    store.upsert = async () => { throw new Error('secret connection string leaked'); };
+    store.upsert = async () => {
+      throw new Error('secret connection string leaked');
+    };
     const res = await app.request('/rag/ingest', json({ docId: 'a', text: 'x' }));
     expect(res.status).toBe(500);
     const text = await res.text();
@@ -129,7 +157,15 @@ describe('POST /ingest', () => {
 
 describe('DELETE /documents/:docId', () => {
   it('deletes a document and returns 204', async () => {
-    await app.request('/rag/ingest', json({ documents: [{ docId: 'a', text: 'one' }, { docId: 'b', text: 'two' }] }));
+    await app.request(
+      '/rag/ingest',
+      json({
+        documents: [
+          { docId: 'a', text: 'one' },
+          { docId: 'b', text: 'two' },
+        ],
+      }),
+    );
     const res = await app.request('/rag/documents/a', { method: 'DELETE' });
     expect(res.status).toBe(204);
     expect((await store.fetchByFilter({}, 10)).map((c) => c.docId)).toEqual(['b']);
@@ -145,12 +181,15 @@ describe('DELETE /documents/:docId', () => {
 
 describe('POST /search', () => {
   beforeEach(async () => {
-    await app.request('/rag/ingest', json({
-      documents: [
-        { docId: 'leave', text: 'Annual leave is twelve days per year.', metadata: { tenantId: 't1' } },
-        { docId: 'pay', text: 'Salary is paid monthly.', metadata: { tenantId: 't2' } },
-      ],
-    }));
+    await app.request(
+      '/rag/ingest',
+      json({
+        documents: [
+          { docId: 'leave', text: 'Annual leave is twelve days per year.', metadata: { tenantId: 't1' } },
+          { docId: 'pay', text: 'Salary is paid monthly.', metadata: { tenantId: 't2' } },
+        ],
+      }),
+    );
   });
 
   it('returns hits with scores and metadata', async () => {
@@ -163,7 +202,10 @@ describe('POST /search', () => {
   });
 
   it('applies filters', async () => {
-    const res = await app.request('/rag/search', json({ query: 'annual leave days', filter: { must: { tenantId: 't2' } } }));
+    const res = await app.request(
+      '/rag/search',
+      json({ query: 'annual leave days', filter: { must: { tenantId: 't2' } } }),
+    );
     expect((await res.json()).hits.map((h: { docId: string }) => h.docId)).toEqual(['pay']);
   });
 
@@ -185,7 +227,12 @@ describe('POST /ask', () => {
     const events = parseSSE(await res.text());
     expect(events[0]!.event).toBe('sources');
     expect(events[0]!.data[0]).toMatchObject({ docId: 'leave' });
-    expect(events.filter((e) => e.event === 'delta').map((e) => e.data).join('')).toBe('Twelve days [1].');
+    expect(
+      events
+        .filter((e) => e.event === 'delta')
+        .map((e) => e.data)
+        .join(''),
+    ).toBe('Twelve days [1].');
     expect(events.at(-1)).toEqual({ event: 'done', data: { text: 'Twelve days [1].' } });
   });
 
@@ -199,7 +246,10 @@ describe('POST /ask', () => {
     const failing = createRag({ store, embedder: embedder(), model: model(['Twel'], true) });
     const a = new Hono().route('/rag', ragRoutes(failing));
     const events = parseSSE(await (await a.request('/rag/ask', json({ question: 'leave?' }))).text());
-    expect(events.at(-1)).toEqual({ event: 'error', data: { code: 'STREAM_ERROR', message: 'Answer generation failed' } });
+    expect(events.at(-1)).toEqual({
+      event: 'error',
+      data: { code: 'STREAM_ERROR', message: 'Answer generation failed' },
+    });
     expect(JSON.stringify(events)).not.toContain('provider exploded');
     spy.mockRestore();
   });
@@ -220,7 +270,9 @@ describe('GET /health', () => {
   });
 
   it('returns 503 without leaking the error', async () => {
-    store.ping = async () => { throw new Error('ECONNREFUSED 10.0.0.5'); };
+    store.ping = async () => {
+      throw new Error('ECONNREFUSED 10.0.0.5');
+    };
     const res = await app.request('/rag/health');
     expect(res.status).toBe(503);
     expect(await res.text()).not.toContain('10.0.0.5');
@@ -229,9 +281,14 @@ describe('GET /health', () => {
 
 describe('options', () => {
   it('protects routes listed in authFor and leaves others open', async () => {
-    const a = new Hono().route('/rag', ragRoutes(rag, { auth: bearerAuth({ token: 's3cret' }), authFor: ['ingest', 'delete'] }));
+    const a = new Hono().route(
+      '/rag',
+      ragRoutes(rag, { auth: bearerAuth({ token: 's3cret' }), authFor: ['ingest', 'delete'] }),
+    );
     expect((await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }))).status).toBe(401);
-    expect((await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }, { authorization: 'Bearer s3cret' }))).status).toBe(200);
+    expect(
+      (await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }, { authorization: 'Bearer s3cret' }))).status,
+    ).toBe(200);
     expect((await a.request('/rag/documents/a', { method: 'DELETE' })).status).toBe(401);
     expect((await a.request('/rag/search', json({ query: 'x' }))).status).toBe(200);
   });

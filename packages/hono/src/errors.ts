@@ -13,7 +13,13 @@ export interface ErrorBody {
   };
 }
 
-export function errorJson(c: Context, status: ContentfulStatusCode, code: string, message: string, issues?: ErrorBody['error']['issues']) {
+export function errorJson(
+  c: Context,
+  status: ContentfulStatusCode,
+  code: string,
+  message: string,
+  issues?: ErrorBody['error']['issues'],
+) {
   const body: ErrorBody = { error: { code, message, ...(issues ? { issues } : {}) } };
   return c.json(body, status);
 }
@@ -38,7 +44,7 @@ const RAG_STATUS: Record<string, ContentfulStatusCode> = {
 export function handleError(err: Error, c: Context) {
   if (err instanceof HTTPException) {
     if (err.status === 413) return errorJson(c, 413, 'PAYLOAD_TOO_LARGE', 'Request body is too large');
-    return errorJson(c, err.status as ContentfulStatusCode, 'HTTP_ERROR', err.message || 'Request failed');
+    return errorJson(c, err.status, 'HTTP_ERROR', err.message || 'Request failed');
   }
   if (isRagError(err)) {
     const status = RAG_STATUS[err.code];

@@ -4,11 +4,11 @@ TypeScript packages for building RAG (retrieval-augmented generation): ingest do
 
 ## Packages
 
-| Package | What it contains |
-| --- | --- |
-| [`@aliusmn/rag-core`](packages/core) | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
-| [`@aliusmn/rag-store-memory`](packages/store-memory) | In-memory vector store for development and tests |
-| [`@aliusmn/hono-rag`](packages/hono) | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation |
+| Package                                              | What it contains                                                                                                                                                     |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@aliusmn/rag-core`](packages/core)                 | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
+| [`@aliusmn/rag-store-memory`](packages/store-memory) | In-memory vector store for development and tests                                                                                                                     |
+| [`@aliusmn/hono-rag`](packages/hono)                 | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation                                                             |
 
 Design principles:
 
@@ -68,38 +68,38 @@ For Hono there is a ready-made integration; see [Hono integration](#hono-integra
 
 ### `createRag(config)`
 
-| Option | Default | Description |
-| --- | --- | --- |
-| `store` | required | A `VectorStore` (e.g. `new MemoryStore()`) |
-| `embedder` | required | An `Embedder`, usually `aiSdkEmbedder(model, dimension)` |
-| `model` | none | AI SDK language model, needed only for `answer()` |
-| `chunker` | auto | One chunker for everything. If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
-| `parsers` | `[]` | Extra parsers, tried before the built-in text/Markdown/HTML parser |
-| `reranker` | none | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`) |
-| `retrieval` | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates` |
-| `ingest` | see below | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook |
-| `prompt` | built-in | `({ question, context, hits }) => string` |
-| `system` | built-in | System prompt for `answer()`; `null` sends none |
-| `formatContext` | built-in | Turns hits into the numbered context string (`[1] title\ntext`) |
+| Option          | Default       | Description                                                                                               |
+| --------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
+| `store`         | required      | A `VectorStore` (e.g. `new MemoryStore()`)                                                                |
+| `embedder`      | required      | An `Embedder`, usually `aiSdkEmbedder(model, dimension)`                                                  |
+| `model`         | none          | AI SDK language model, needed only for `answer()`                                                         |
+| `chunker`       | auto          | One chunker for everything. If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
+| `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                        |
+| `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                  |
+| `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                       |
+| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook               |
+| `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                 |
+| `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                           |
+| `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                           |
 
 ### Methods
 
 ```ts
-await rag.init();                     // creates the collection; idempotent, also called lazily
+await rag.init(); // creates the collection; idempotent, also called lazily
 
 await rag.ingest([
   { docId: 'leave', input: { kind: 'text', text: '...' }, metadata: { tenantId: 't1', tags: ['hr'] } },
   { docId: 'faq', input: { kind: 'file', data: bytes, filename: 'faq.md' } },
-]);                                   // → [{ docId, chunks, skipped, durationMs }]
+]); // → [{ docId, chunks, skipped, durationMs }]
 
-await rag.remove(['leave']);          // deletes a document and all its chunks
+await rag.remove(['leave']); // deletes a document and all its chunks
 
 const hits = await rag.retrieve('annual leave', { topK: 5, filter: { must: { tenantId: 't1' } } });
 
 const { sources, textStream, text } = await rag.answer('How many leave days?');
 for await (const delta of textStream) process.stdout.write(delta);
 
-await rag.health();                   // → { ok, store, error? }
+await rag.health(); // → { ok, store, error? }
 await rag.close();
 ```
 
@@ -122,10 +122,26 @@ Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkInd
 `Filter` is small and DB-neutral; every adapter must implement the same semantics (checked by the contract tests):
 
 ```ts
-{ must: { tenantId: 't1' } }               // equals
-{ must: { tenantId: ['t1', 't2'] } }       // any of
-{ must: { tags: 'hr' } }                   // array metadata contains
-{ mustNot: { status: 'draft' } }           // excludes; chunks without the key pass
+{
+  must: {
+    tenantId: 't1';
+  }
+} // equals
+{
+  must: {
+    tenantId: ['t1', 't2'];
+  }
+} // any of
+{
+  must: {
+    tags: 'hr';
+  }
+} // array metadata contains
+{
+  mustNot: {
+    status: 'draft';
+  }
+} // excludes; chunks without the key pass
 ```
 
 Keys are ANDed; a missing key never matches `must`; an empty array matches nothing.
@@ -158,10 +174,13 @@ import { ragRoutes } from '@aliusmn/hono-rag';
 import { rag } from './rag';
 
 const app = new Hono();
-app.route('/rag', ragRoutes(rag, {
-  auth: bearerAuth({ token: process.env.RAG_ADMIN_TOKEN! }),
-  authFor: ['ingest', 'delete'],
-}));
+app.route(
+  '/rag',
+  ragRoutes(rag, {
+    auth: bearerAuth({ token: process.env.RAG_ADMIN_TOKEN! }),
+    authFor: ['ingest', 'delete'],
+  }),
+);
 
 export default app;
 ```
@@ -176,13 +195,13 @@ curl -N -X POST localhost:3000/rag/ask -H 'content-type: application/json' \
 
 ### Routes from `ragRoutes(rag, options)`
 
-| Method | Path | Body | Response |
-| --- | --- | --- | --- |
-| `POST` | `/ingest` | `{ docId, text, format?, metadata?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }` |
-| `DELETE` | `/documents/:docId` | – | `204` |
-| `POST` | `/search` | `{ query, topK?, minScore?, filter? }` (topK ≤ 50) | `200 { hits }` |
-| `POST` | `/ask` | `{ question, topK?, minScore?, filter?, stream? }` | SSE stream, or JSON with `stream: false` |
-| `GET` | `/health` | – | `200 { ok, store }` or `503` |
+| Method   | Path                | Body                                                                              | Response                                 |
+| -------- | ------------------- | --------------------------------------------------------------------------------- | ---------------------------------------- |
+| `POST`   | `/ingest`           | `{ docId, text, format?, metadata?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }`                        |
+| `DELETE` | `/documents/:docId` | –                                                                                 | `204`                                    |
+| `POST`   | `/search`           | `{ query, topK?, minScore?, filter? }` (topK ≤ 50)                                | `200 { hits }`                           |
+| `POST`   | `/ask`              | `{ question, topK?, minScore?, filter?, stream? }`                                | SSE stream, or JSON with `stream: false` |
+| `GET`    | `/health`           | –                                                                                 | `200 { ok, store }` or `503`             |
 
 `/ask` streams Server-Sent Events: one `sources` event (the hits, JSON), then `delta` events (JSON-encoded text pieces), then `done` (`{ text }`). If the model fails mid-answer the stream ends with an `error` event instead of `done`. With `stream: false` the response is `{ answer, sources }`.
 
@@ -190,11 +209,11 @@ curl -N -X POST localhost:3000/rag/ask -H 'content-type: application/json' \
 
 ```ts
 ragRoutes(rag, {
-  routes: { delete: false },               // turn routes off (all on by default)
-  auth: bearerAuth({ token }),             // any Hono middleware
-  authFor: ['ingest', 'delete'],           // default when auth is set: everything except health
-  maxUploadBytes: 20 * 1024 * 1024,        // body limit for /ingest (default 20 MiB)
-  maxQueryBytes: 64 * 1024,                // body limit for /search and /ask (default 64 KiB)
+  routes: { delete: false }, // turn routes off (all on by default)
+  auth: bearerAuth({ token }), // any Hono middleware
+  authFor: ['ingest', 'delete'], // default when auth is set: everything except health
+  maxUploadBytes: 20 * 1024 * 1024, // body limit for /ingest (default 20 MiB)
+  maxQueryBytes: 64 * 1024, // body limit for /search and /ask (default 64 KiB)
 });
 ```
 
@@ -203,17 +222,23 @@ ragRoutes(rag, {
 All errors share one shape:
 
 ```json
-{ "error": { "code": "VALIDATION_ERROR", "message": "Request body is invalid", "issues": [{ "path": ["topK"], "message": "..." }] } }
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request body is invalid",
+    "issues": [{ "path": ["topK"], "message": "..." }]
+  }
+}
 ```
 
-| Status | Codes |
-| --- | --- |
-| 400 | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_INPUT` |
-| 401 | from your `auth` middleware |
-| 413 | `PAYLOAD_TOO_LARGE` |
-| 415 | `NO_PARSER` |
-| 501 | `NO_MODEL` |
-| 500 | `INTERNAL_ERROR` (details are logged server-side, never returned) |
+| Status | Codes                                                             |
+| ------ | ----------------------------------------------------------------- |
+| 400    | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_INPUT`               |
+| 401    | from your `auth` middleware                                       |
+| 413    | `PAYLOAD_TOO_LARGE`                                               |
+| 415    | `NO_PARSER`                                                       |
+| 501    | `NO_MODEL`                                                        |
+| 500    | `INTERNAL_ERROR` (details are logged server-side, never returned) |
 
 ### Middleware for your own routes
 
@@ -237,9 +262,11 @@ Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally
 ```ts
 import { runVectorStoreContract } from '@aliusmn/rag-core/testing';
 
-runVectorStoreContract(() => new MyWeaviateStore({ /* ... */ }), {
+runVectorStoreContract(() => new MyWeaviateStore({/* ... */}), {
   timeoutMs: 10_000,
-  cleanup: async (store) => { /* drop the test collection */ },
+  cleanup: async (store) => {
+    /* drop the test collection */
+  },
 });
 ```
 
@@ -254,7 +281,12 @@ pnpm install
 pnpm build        # tsup → ESM + .d.ts for every package
 pnpm test         # Vitest, all packages
 pnpm typecheck
+pnpm lint         # ESLint with type-aware rules (e.g. no un-awaited promises)
+pnpm lint:fix
+pnpm format       # Prettier; `pnpm format:check` only checks
 ```
+
+Before opening a pull request, run `pnpm lint && pnpm format:check && pnpm typecheck && pnpm test`.
 
 ```
 packages/

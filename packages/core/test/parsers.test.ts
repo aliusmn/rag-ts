@@ -20,7 +20,8 @@ describe('textParser', () => {
   });
 
   it('converts HTML to markdown-style text', async () => {
-    const html = '<html><head><title>T &amp; C</title><style>x{}</style></head><body><h2>Terms</h2><p>One&nbsp;two</p><script>evil()</script><ul><li>a</li><li>b</li></ul></body></html>';
+    const html =
+      '<html><head><title>T &amp; C</title><style>x{}</style></head><body><h2>Terms</h2><p>One&nbsp;two</p><script>evil()</script><ul><li>a</li><li>b</li></ul></body></html>';
     const [s] = await p.parse({ kind: 'text', text: html, format: 'html' });
     expect(s!.metadata).toEqual({ title: 'T & C', format: 'markdown' });
     expect(normalizeText(s!.text)).toBe('## Terms\n\nOne two\n\n- a\n- b');
