@@ -4,7 +4,7 @@ import { RecursiveChunker } from './chunkers/recursive.js';
 import { TableChunker } from './chunkers/table.js';
 import { RagError } from './errors.js';
 import { textParser } from './parsers/builtin.js';
-import { matchesFilter, mergeFilters } from './filter.js';
+import { assertFilter, matchesFilter, mergeFilters } from './filter.js';
 import type {
   AnswerOptions,
   AnswerResult,
@@ -303,6 +303,7 @@ export function createRag(config: RagConfig): Rag {
   /** Puts a document inside `scope`, or throws if it cannot be. */
   async function applyScope(doc: IngestDocument, scope: Filter | undefined): Promise<IngestDocument> {
     if (!scope) return doc;
+    assertFilter(scope);
     if (!store.fetchByFilter) {
       throw new RagError('UNSUPPORTED', `Store "${store.name}" does not support ingest with a scope`);
     }
@@ -342,6 +343,7 @@ export function createRag(config: RagConfig): Rag {
   async function reindex({ filter, from, onProgress }: ReindexOptions = {}): Promise<ReindexResult> {
     const started = Date.now();
     const source = from ?? store;
+    assertFilter(filter);
     if (from === store) throw new RagError('INVALID_INPUT', '`from` must be a different store');
     if (!source.scan) throw new RagError('UNSUPPORTED', `Store "${source.name}" does not support reindex()`);
 
@@ -383,6 +385,7 @@ export function createRag(config: RagConfig): Rag {
 
   async function retrieve(query: string, opts: RetrieveOptions = {}): Promise<SearchHit[]> {
     if (!query.trim()) throw new RagError('INVALID_INPUT', 'query must not be empty');
+    assertFilter(opts.filter);
     await init();
     const topK = opts.topK ?? retrievalCfg.topK;
     const minScore = opts.minScore ?? retrievalCfg.minScore;
@@ -442,6 +445,7 @@ export function createRag(config: RagConfig): Rag {
       if (ids.length === 0) return;
       await init();
       if (!scope) return store.deleteByDocId(ids);
+      assertFilter(scope);
       if (!store.deleteByFilter) {
         throw new RagError('UNSUPPORTED', `Store "${store.name}" does not support remove with a scope`);
       }

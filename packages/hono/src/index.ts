@@ -1,4 +1,4 @@
-import { mergeFilters, type Filter, type Rag, type SearchHit } from '@aliusmn/rag-core';
+import { assertFilter, mergeFilters, type Filter, type Rag, type SearchHit } from '@aliusmn/rag-core';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
@@ -74,6 +74,12 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     const scope = (await opts.resolveFilter(c)) as Filter | null | undefined;
     // No filter would mean no restriction, so a resolver that found no user must not slip through.
     if (!scope) throw new Error('resolveFilter returned nothing; return {} to allow everything');
+    try {
+      assertFilter(scope);
+    } catch (cause) {
+      // A server-side mistake, not bad input from the client.
+      throw new Error('resolveFilter returned an invalid filter', { cause });
+    }
     return { scope };
   };
 

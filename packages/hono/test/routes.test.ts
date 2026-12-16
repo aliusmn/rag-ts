@@ -359,8 +359,12 @@ describe('resolveFilter (multi-tenant)', () => {
 
   it('fails closed when the resolver returns nothing', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const a = new Hono().route('/rag', ragRoutes(rag, { resolveFilter: () => undefined as never }));
-    expect((await a.request('/rag/search', json({ query: 'x' }))).status).toBe(500);
+    for (const result of [undefined, { must: { tenantId: undefined } }]) {
+      const a = new Hono().route('/rag', ragRoutes(rag, { resolveFilter: () => result as never }));
+      expect((await a.request('/rag/search', json({ query: 'x' }))).status).toBe(500);
+      expect((await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }))).status).toBe(500);
+      expect((await a.request('/rag/documents/a', { method: 'DELETE' })).status).toBe(500);
+    }
     spy.mockRestore();
   });
 });

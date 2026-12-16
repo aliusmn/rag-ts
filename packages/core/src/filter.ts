@@ -1,3 +1,4 @@
+import { RagError } from './errors.js';
 import type { Filter, Metadata, MetadataValue } from './types.js';
 
 type Scalar = string | number | boolean;
@@ -24,6 +25,21 @@ export function matchesFilter(metadata: Metadata, filter: Filter | undefined): b
     if (toArray(forbidden).some((f) => valueMatches(metadata[key], f))) return false;
   }
   return true;
+}
+
+/**
+ * Throws if a filter holds `undefined`, `null` or `NaN`, e.g. `{ must: { tenantId: user?.tenantId } }`
+ * without a user. Such a value could otherwise be dropped on the way to the DB and match everything.
+ */
+export function assertFilter(filter: Filter | undefined): void {
+  for (const part of [filter?.must, filter?.mustNot]) {
+    for (const [key, value] of Object.entries(part ?? {})) {
+      for (const v of (Array.isArray(value) ? value : [value]) as unknown[]) {
+        if (typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) continue;
+        throw new RagError('INVALID_INPUT', `Filter value for "${key}" must be a string, number or boolean`);
+      }
+    }
+  }
 }
 
 /**

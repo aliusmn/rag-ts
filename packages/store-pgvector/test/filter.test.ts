@@ -22,6 +22,11 @@ describe('toSqlWhere', () => {
   });
 });
 
+it('rejects undefined values, which JSON would turn into a match-everything condition', () => {
+  expect(() => toSqlWhere({ must: { tenantId: undefined as never } }, [])).toThrow(/tenantId/);
+  expect(() => toSqlWhere({ mustNot: { t: ['a', null as never] } }, [])).toThrow(/"t"/);
+});
+
 it('rejects unsafe table names', () => {
   for (const table of ['a; DROP TABLE x', 'a"b', 'a.b.c', '']) {
     expect(() => PgVectorStore.fromUrl('postgres://localhost/x', { table })).toThrow(/Invalid table name/);

@@ -1,4 +1,4 @@
-import type { Filter } from '@aliusmn/rag-core';
+import { assertFilter, type Filter } from '@aliusmn/rag-core';
 import type { Schemas } from '@qdrant/js-client-rest';
 
 type Scalar = string | number | boolean;
@@ -30,6 +30,7 @@ const toArray = (v: Scalar | Scalar[]): Scalar[] => (Array.isArray(v) ? v : [v])
 
 /** Translates a `Filter`. Returns `null` when it can never match (an empty `must` array). */
 export function toQdrantFilter(filter: Filter | undefined): Schemas['Filter'] | null {
+  assertFilter(filter);
   const must: Condition[] = [];
   const mustNot: Condition[] = [];
   for (const [key, expected] of Object.entries(filter?.must ?? {})) {

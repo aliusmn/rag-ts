@@ -308,7 +308,7 @@ app.route('/rag', ragRoutes(rag, { resolveFilter: (c) => ({ must: { tenantId: c.
 - **Ingest**: single `must` values are written into the document's metadata, replacing what the client sent. Using a `docId` that belongs to another tenant returns `403 FORBIDDEN`.
 - **Delete**: another tenant's document is left alone and the response is `204`, the same as for a document that does not exist.
 
-Return `{}` for users without restrictions, such as administrators. Returning nothing is an error.
+Return `{}` for users without restrictions, such as administrators. Returning nothing, or a filter with an `undefined` value, is an error, so a missing user never sees everything.
 
 Without Hono, pass the same filter yourself: `rag.retrieve(query, { filter })`, `rag.ingest(docs, { scope: filter })` and `rag.remove(docId, { scope: filter })`.
 

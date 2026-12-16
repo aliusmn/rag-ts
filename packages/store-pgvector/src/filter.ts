@@ -1,4 +1,4 @@
-import type { Filter } from '@aliusmn/rag-core';
+import { assertFilter, type Filter } from '@aliusmn/rag-core';
 
 type Scalar = string | number | boolean;
 
@@ -9,6 +9,7 @@ const toArray = (v: Scalar | Scalar[]): Scalar[] => (Array.isArray(v) ? v : [v])
  * Keys and values are always bound as parameters, appended to `params`.
  */
 export function toSqlWhere(filter: Filter | undefined, params: unknown[]): string {
+  assertFilter(filter);
   const bind = (value: unknown) => `$${params.push(value)}`;
 
   const anyOf = (key: string, values: Scalar[]): string => {
