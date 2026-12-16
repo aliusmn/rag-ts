@@ -31,18 +31,19 @@ function fileFormat(input: Extract<ParserInput, { kind: 'file' }>): Format | und
 }
 
 /**
- * Handles plain text, Markdown and simple HTML, given inline or as a file. Always
+ * Handles plain text, Markdown, simple HTML (inline or as a file) and inline tables. Always
  * registered last, so parsers passed in `createRag({ parsers })` take precedence.
  */
 export function textParser(): Parser {
   return {
     name: 'text',
     supports(input) {
-      if (input.kind === 'text') return true;
+      if (input.kind === 'text' || input.kind === 'table') return true;
       if (input.kind === 'file') return fileFormat(input) !== undefined;
       return false;
     },
     async parse(input): Promise<ParsedSection[]> {
+      if (input.kind === 'table') return [{ text: '', table: input.table, metadata: { format: 'table' } }];
       let raw: string;
       let format: Format;
       const metadata: ParsedSection['metadata'] = {};

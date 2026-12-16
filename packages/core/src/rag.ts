@@ -1,6 +1,7 @@
 import { streamText, type LanguageModel } from 'ai';
 import { MarkdownChunker } from './chunkers/markdown.js';
 import { RecursiveChunker } from './chunkers/recursive.js';
+import { TableChunker } from './chunkers/table.js';
 import { RagError } from './errors.js';
 import { textParser } from './parsers/builtin.js';
 import type {
@@ -26,6 +27,7 @@ import type {
 import { chunkArray, mapWithConcurrency, withRetry } from './util/async.js';
 import { sha256Hex, stableStringify } from './util/hash.js';
 import { normalizeText } from './util/normalize.js';
+import { normalizeTable } from './util/table.js';
 
 export interface IngestConfig {
   /** Chunks per embedding call. Default 64. */
@@ -57,7 +59,7 @@ export interface RagConfig {
   /**
    * One chunker for every document, or a function that picks one per section. When omitted
    * (or when the function returns `undefined`), Markdown/HTML sections use `MarkdownChunker`
-   * and everything else `RecursiveChunker` (800 tokens, 100 overlap).
+   * tables use `TableChunker` and everything else `RecursiveChunker` (800 tokens, 100 overlap).
    */
   chunker?: Chunker | ChunkerSelector;
   /** Extra parsers, tried in order before the built-in text/Markdown/HTML parser. */
@@ -118,6 +120,7 @@ export function createRag(config: RagConfig): Rag {
   const parsers: Parser[] = [...(config.parsers ?? []), textParser()];
   const recursive = new RecursiveChunker();
   const markdown = new MarkdownChunker();
+  const tables = new TableChunker();
   const ingestCfg = {
     batchSize: config.ingest?.batchSize ?? 64,
     concurrency: config.ingest?.concurrency ?? 2,
@@ -173,8 +176,12 @@ export function createRag(config: RagConfig): Rag {
 
     // 1-2. Parse + normalise.
     const sections = (await parser.parse(doc.input))
-      .map((s) => ({ text: normalizeText(s.text), metadata: s.metadata }))
-      .filter((s) => s.text.length > 0);
+      .map((s): ParsedSection =>
+        s.table
+          ? { text: '', table: normalizeTable(s.table), metadata: s.metadata }
+          : { text: normalizeText(s.text), metadata: s.metadata },
+      )
+      .filter((s) => s.table || s.text.length > 0);
 
     // 3. Change detection: skip if the stored version has the same hash.
     const contentHash = await sha256Hex(stableStringify({ sections, metadata: doc.metadata ?? {} }));
@@ -190,13 +197,17 @@ export function createRag(config: RagConfig): Rag {
     // 4. Chunk.
     const source =
       doc.metadata?.source ??
-      (doc.input.kind === 'file' ? doc.input.filename : doc.input.kind === 'url' ? doc.input.url : 'text');
+      (doc.input.kind === 'file' ? doc.input.filename : doc.input.kind === 'url' ? doc.input.url : doc.input.kind);
     const ingestedAt = new Date().toISOString();
     const userMeta = stripReserved(doc.metadata ?? {});
     const pieces: ChunkPiece[] = [];
     for (const s of sections) {
       const section: ParsedSection = { ...s, metadata: { ...s.metadata, source, ...userMeta } };
-      for (const p of await chunkerFor(section).split(section.text, section.metadata)) pieces.push(p);
+      const chunker = chunkerFor(section);
+      const split = section.table
+        ? await (chunker.splitTable ? chunker : tables).splitTable!(section.table, section.metadata)
+        : await chunker.split(section.text, section.metadata);
+      for (const p of split) pieces.push(p);
     }
     const chunks: Chunk[] = pieces.map((p, i) => ({
       id: `${doc.docId}::${i}`,

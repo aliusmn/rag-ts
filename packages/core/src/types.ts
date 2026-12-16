@@ -73,6 +73,8 @@ export interface ChunkPiece {
 export interface Chunker {
   /** May be async, e.g. for chunkers that call an embedding model. */
   split(text: string, meta: Metadata): ChunkPiece[] | Promise<ChunkPiece[]>;
+  /** Implement this to handle table sections too; otherwise they go to the default `TableChunker`. */
+  splitTable?(table: TableData, meta: Metadata): ChunkPiece[] | Promise<ChunkPiece[]>;
 }
 /**
  * Picks a chunker per parsed section. `section.metadata` already includes the document's
@@ -80,14 +82,28 @@ export interface Chunker {
  */
 export type ChunkerSelector = (section: ParsedSection) => Chunker | undefined;
 
-// 4. Parser: turns a source (text, file, URL) into text sections.
+// 4. Parser: turns a source (text, table, file, URL) into sections.
+export type TableCell = string | number | boolean | Date | null;
+
+export interface TableData {
+  columns: string[];
+  /** One array per row, in column order. Short rows are padded with empty cells. */
+  rows: (TableCell | undefined)[][];
+  /** Shown in every chunk, so a chunk says which table it came from. */
+  title?: string;
+  sheet?: string;
+}
+
 export type ParserInput =
   | { kind: 'text'; text: string; format?: 'text' | 'markdown' | 'html' }
+  | { kind: 'table'; table: TableData }
   | { kind: 'file'; data: Uint8Array; filename: string; mimeType?: string }
   | { kind: 'url'; url: string };
 
 export interface ParsedSection {
   text: string;
+  /** Set for tabular data; `text` is then ignored. */
+  table?: TableData;
   metadata: Metadata;
 }
 

@@ -68,19 +68,19 @@ For Hono there is a ready-made integration; see [Hono integration](#hono-integra
 
 ### `createRag(config)`
 
-| Option          | Default       | Description                                                                                                                                                    |
-| --------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `store`         | required      | A `VectorStore` (e.g. `new MemoryStore()`)                                                                                                                     |
-| `embedder`      | required      | An `Embedder`, usually `aiSdkEmbedder(model, dimension)`                                                                                                       |
-| `model`         | none          | AI SDK language model, needed only for `answer()`                                                                                                              |
-| `chunker`       | auto          | A chunker, or a function that picks one per section (see [Chunkers](#chunkers)). If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
-| `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                                                                             |
-| `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                                                                       |
-| `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                                                                            |
-| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook                                                                    |
-| `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                                                                      |
-| `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                                                                                |
-| `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                                                                                |
+| Option          | Default       | Description                                                                                                                                                                               |
+| --------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store`         | required      | A `VectorStore` (e.g. `new MemoryStore()`)                                                                                                                                                |
+| `embedder`      | required      | An `Embedder`, usually `aiSdkEmbedder(model, dimension)`                                                                                                                                  |
+| `model`         | none          | AI SDK language model, needed only for `answer()`                                                                                                                                         |
+| `chunker`       | auto          | A chunker, or a function that picks one per section (see [Chunkers](#chunkers)). If omitted: `MarkdownChunker` for Markdown/HTML, `TableChunker` for tables, `RecursiveChunker` otherwise |
+| `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                                                                                                        |
+| `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                                                                                                  |
+| `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                                                                                                       |
+| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook                                                                                               |
+| `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                                                                                                 |
+| `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                                                                                                           |
+| `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                                                                                                           |
 
 ### Methods
 
@@ -107,7 +107,7 @@ await rag.close();
 
 One `rag.ingest()` call runs every step and is safe to repeat for the same document:
 
-1. **Parse**: the first parser whose `supports()` matches. The core handles text, Markdown and HTML (inline, or files with `.txt`, `.md`, `.html` extensions or matching MIME types).
+1. **Parse**: the first parser whose `supports()` matches. The core handles inline tables, and text, Markdown and HTML (inline, or files with `.txt`, `.md`, `.html` extensions or matching MIME types).
 2. **Normalize**: line endings, control characters, repeated spaces and blank lines.
 3. **Check for changes**: a SHA-256 `contentHash` of the normalized text and metadata. If it matches the stored version, the document is skipped with no embedding cost. Pass `force: true` to re-ingest anyway. This needs a store with `fetchByFilter`; without it, documents are always re-ingested.
 4. **Chunk**: `RecursiveChunker` (800 tokens, 100 overlap) or `MarkdownChunker` (splits at headings, prefixes a breadcrumb like `[Handbook > Leave > Annual leave]`).
@@ -151,6 +151,7 @@ Keys are ANDed; a missing key never matches `must`; an empty array matches nothi
 ```ts
 new RecursiveChunker({ size: 800, overlap: 100, lengthFunction, separators });
 new MarkdownChunker({ size: 800, overlap: 100, breadcrumb: true, maxHeadingDepth: 6 });
+new TableChunker({ mode: 'row-group', size: 800, maxRows, metadataColumns });
 ```
 
 To use different chunkers for different documents, pass a function. It receives each parsed section, whose `metadata` includes the document's own metadata; return `undefined` for the automatic choice:
@@ -168,6 +169,38 @@ You can also write your own: a `Chunker` has one method, `split(text, metadata)`
 Changing the chunker does not re-chunk documents that are already stored, because unchanged documents are skipped. Ingest them again with `force: true`.
 
 Sizes are measured in tokens, approximated as 4 characters per token. Pass a real tokenizer as `lengthFunction` for exact budgets.
+
+### Tables and spreadsheets
+
+Ingest rows as `kind: 'table'`. `TableChunker` splits between rows, never inside one, and repeats the header and table name in every chunk:
+
+```ts
+import { createRag, TableChunker, tableFromRecords } from '@aliusmn/rag-core';
+
+const rag = createRag({
+  store,
+  embedder,
+  chunker: (section) =>
+    section.table ? new TableChunker({ mode: 'row', metadataColumns: { City: 'city' } }) : undefined,
+});
+
+await rag.ingest({
+  docId: 'customers::sheet-1',
+  input: {
+    kind: 'table',
+    table: { title: 'Customers', columns: ['Name', 'City'], rows: [['Budi', 'Jakarta']] },
+    // or from objects: tableFromRecords([{ Name: 'Budi', City: 'Jakarta' }], { title: 'Customers' })
+  },
+});
+
+await rag.retrieve('Budi', { filter: { must: { city: 'Jakarta' } } });
+```
+
+- `mode: 'row-group'` (default) puts as many rows as fit in a Markdown table. `mode: 'row'` makes one chunk per row as `Column: value` lines, which suits looking up single records.
+- `metadataColumns` copies columns into metadata for filtering. In `row` mode values keep their type; in `row-group` mode the metadata is a list of the distinct values as strings.
+- Chunks also get `rowStart`, `rowEnd`, `tableTitle` and `sheet` metadata.
+- Give a large spreadsheet several docIds, for example one per sheet or per 1,000 rows. Changes are detected per document, so one edited row then re-embeds only its own part.
+- Retrieval returns only the best few chunks, so it cannot answer totals, averages or rankings. Query a database for those.
 
 ### Errors
 
