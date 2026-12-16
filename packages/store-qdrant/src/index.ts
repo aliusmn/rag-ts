@@ -71,7 +71,7 @@ export class QdrantStore implements VectorStore {
         if (!(await this.exists())) throw err;
       }
     }
-    const { config } = await this.client.getCollection(this.collection);
+    const { config } = await this.collectionInfo();
     const vectors = config.params.vectors;
     const size = vectors && typeof vectors.size === 'number' ? vectors.size : undefined;
     if (size !== dimension) {
@@ -137,6 +137,18 @@ export class QdrantStore implements VectorStore {
 
   async ping(): Promise<void> {
     if (!(await this.exists())) throw new Error(`Qdrant collection "${this.collection}" does not exist`);
+  }
+
+  /** Qdrant briefly answers 500 while another process is still creating the collection. */
+  private async collectionInfo() {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.client.getCollection(this.collection);
+      } catch (err) {
+        if (attempt >= 5) throw err;
+        await new Promise((r) => setTimeout(r, 100 * attempt));
+      }
+    }
   }
 
   private async exists(): Promise<boolean> {

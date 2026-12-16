@@ -1,7 +1,7 @@
 # Databases for the adapter tests and the examples. Data is not persisted.
 services:
   qdrant:
-    image: qdrant/qdrant:v1.18.2
+    image: qdrant/qdrant:v1.20.0
     ports: ['127.0.0.1:56333:6333']
   postgres:
     image: pgvector/pgvector:pg17

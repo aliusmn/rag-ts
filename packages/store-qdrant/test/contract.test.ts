@@ -18,12 +18,15 @@ describe.skipIf(!url)('QdrantStore (live)', () => {
   });
 
   it('refuses a collection with another dimension, and survives concurrent init', async () => {
-    const s = create();
-    try {
-      await Promise.all([s.init({ dimension: 3 }), s.init({ dimension: 3 })]);
-      await expect(s.init({ dimension: 4 })).rejects.toThrow(/3-dimensional/);
-    } finally {
-      await s.client.deleteCollection(s.collection);
+    // Several rounds, because the race does not show up every time.
+    for (let round = 0; round < 5; round++) {
+      const s = create();
+      try {
+        await Promise.all(Array.from({ length: 4 }, () => s.init({ dimension: 3 })));
+        await expect(s.init({ dimension: 4 })).rejects.toThrow(/3-dimensional/);
+      } finally {
+        await s.client.deleteCollection(s.collection);
+      }
     }
   }, 20_000);
 });
