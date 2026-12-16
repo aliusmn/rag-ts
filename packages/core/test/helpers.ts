@@ -1,4 +1,4 @@
-import type { Chunk, ChunkWithVector, Embedder, Filter, SearchHit, VectorStore } from '../src/index.js';
+import type { Chunk, ChunkWithVector, Embedder, Filter, IndexInfo, SearchHit, VectorStore } from '../src/index.js';
 import { cosineSimilarity, matchesFilter } from '../src/index.js';
 
 /** Deterministic bag-of-words embedder: texts sharing words get similar vectors. */
@@ -30,6 +30,7 @@ export function fakeEmbedder(dimension = 64): Embedder & { calls: string[][] } {
 /** Minimal store for core tests (the real one lives in rag-store-memory). */
 export function tinyStore(): VectorStore & { rows: Map<string, ChunkWithVector> } {
   const rows = new Map<string, ChunkWithVector>();
+  let info: IndexInfo | undefined;
   return {
     name: 'tiny',
     rows,
@@ -50,6 +51,21 @@ export function tinyStore(): VectorStore & { rows: Map<string, ChunkWithVector> 
     },
     async deleteByDocId(ids) {
       for (const [k, r] of rows) if (ids.includes(r.docId)) rows.delete(k);
+    },
+    async scan({ filter, limit, cursor }) {
+      const matching = [...rows.keys()].sort().filter((k) => matchesFilter(rows.get(k)!.metadata, filter));
+      const left = matching.filter((k) => cursor === undefined || k > cursor);
+      const chunks = left.slice(0, limit).map((k) => {
+        const { vector: _v, ...chunk } = rows.get(k)!;
+        return chunk;
+      });
+      return { chunks, ...(left.length > limit ? { cursor: chunks[chunks.length - 1]!.id } : {}) };
+    },
+    async getIndexInfo() {
+      return info;
+    },
+    async setIndexInfo(next) {
+      info = next;
     },
     async fetchByFilter(filter: Filter, limit: number) {
       const out: Chunk[] = [];

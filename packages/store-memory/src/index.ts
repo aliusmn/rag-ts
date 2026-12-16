@@ -4,6 +4,9 @@ import {
   type Chunk,
   type ChunkWithVector,
   type Filter,
+  type IndexInfo,
+  type ScanOptions,
+  type ScanPage,
   type SearchHit,
   type SearchOptions,
   type VectorStore,
@@ -22,6 +25,7 @@ export class MemoryStore implements VectorStore {
   readonly name: string;
   private readonly rows = new Map<string, ChunkWithVector>();
   private dimension: number | undefined;
+  private info: IndexInfo | undefined;
 
   constructor(opts: MemoryStoreOptions = {}) {
     this.name = opts.name ?? 'memory';
@@ -80,11 +84,28 @@ export class MemoryStore implements VectorStore {
     return out;
   }
 
+  async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {
+    const left = [...this.rows.values()]
+      .filter((r) => (cursor === undefined || r.id > cursor) && matchesFilter(r.metadata, filter))
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    const chunks = left.slice(0, limit).map(toChunk);
+    return { chunks, ...(left.length > limit ? { cursor: chunks[chunks.length - 1]!.id } : {}) };
+  }
+
+  async getIndexInfo(): Promise<IndexInfo | undefined> {
+    return this.info && { ...this.info };
+  }
+
+  async setIndexInfo(info: IndexInfo): Promise<void> {
+    this.info = { ...info };
+  }
+
   async ping(): Promise<void> {}
 
   /** Removes everything (handy between tests). */
   clear(): void {
     this.rows.clear();
+    this.info = undefined;
   }
 
   private checkVector(v: number[]): void {

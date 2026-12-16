@@ -40,6 +40,27 @@ export interface SearchOptions {
   minScore?: number;
 }
 
+/** What the stored vectors were made with. Vectors from different models cannot be compared. */
+export interface IndexInfo {
+  dimension: number;
+  modelId?: string;
+  /** Set while `reindex()` is switching models, when the index holds vectors from both. */
+  reindexing?: boolean;
+}
+
+export interface ScanOptions {
+  filter?: Filter;
+  limit: number;
+  /** `cursor` from the previous page. Omit for the first page. */
+  cursor?: string;
+}
+
+export interface ScanPage {
+  chunks: Chunk[];
+  /** Missing on the last page. */
+  cursor?: string;
+}
+
 // 1. Vector store: the only part that knows about Qdrant / pgvector / etc.
 export interface VectorStore {
   readonly name: string;
@@ -52,6 +73,11 @@ export interface VectorStore {
   deleteByFilter?(filter: Filter): Promise<void>;
   /** Used for change detection and (later) context expansion. */
   fetchByFilter?(filter: Filter, limit: number): Promise<Chunk[]>;
+  /** Pages through all matching chunks in a stable order. Used by `reindex()`. */
+  scan?(opts: ScanOptions): Promise<ScanPage>;
+  /** Returns what `setIndexInfo` stored; `undefined` if nothing was stored or the collection does not exist yet. */
+  getIndexInfo?(): Promise<IndexInfo | undefined>;
+  setIndexInfo?(info: IndexInfo): Promise<void>;
   /** Lightweight connectivity check used by `GET /health`. */
   ping?(): Promise<void>;
   close?(): Promise<void>;
@@ -134,6 +160,23 @@ export interface IngestResult {
   docId: string;
   chunks: number;
   skipped: boolean;
+  durationMs: number;
+}
+
+export interface ReindexOptions {
+  /** Only re-embed matching chunks. Not allowed when the embedding model changed. */
+  filter?: Filter;
+  /**
+   * Copy chunks from this store into the configured one, embedding them on the way. Use it to
+   * move to a model with another dimension, or to another database, without downtime.
+   */
+  from?: VectorStore;
+  /** Called after every batch with the number of chunks done so far. */
+  onProgress?: (chunks: number) => void;
+}
+
+export interface ReindexResult {
+  chunks: number;
   durationMs: number;
 }
 

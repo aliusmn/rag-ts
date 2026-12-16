@@ -94,6 +94,8 @@ await rag.ingest([
   { docId: 'faq', input: { kind: 'file', data: bytes, filename: 'faq.md' } },
 ]); // → [{ docId, chunks, skipped, durationMs }]
 
+await rag.reindex(); // embeds stored chunks again, see "Changing the embedding model"
+
 await rag.remove(['leave']); // deletes a document and all its chunks
 
 const hits = await rag.retrieve('annual leave', { topK: 5, filter: { must: { tenantId: 't1' } } });
@@ -118,6 +120,22 @@ One `rag.ingest()` call runs every step and is safe to repeat for the same docum
 7. **Report**: returns `{ docId, chunks, skipped, durationMs }` and calls `onIngested`.
 
 Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkIndex`, `contentHash`, `ingestedAt` and `source`; user metadata cannot override these reserved keys.
+
+### Changing the embedding model
+
+Vectors from different models cannot be compared. The store therefore remembers which model built it, and `rag.init()` throws `EMBEDDING_MISMATCH` if another one is configured. How to switch depends on the dimension:
+
+```ts
+// Same dimension: embed everything again in place. Stop processes that use the old model first;
+// newly started ones are refused until it finishes.
+await rag.reindex();
+
+// Other dimension, or no downtime: fill a new collection from the old one, then switch your app to it.
+const next = createRag({ store: new QdrantStore({ url, collection: 'docs-v2' }), embedder: newEmbedder });
+await next.reindex({ from: new QdrantStore({ url, collection: 'docs' }) });
+```
+
+`reindex({ from })` also moves data between databases, for example from Qdrant to PostgreSQL. `reindex({ filter })` limits it to some chunks, as long as the model did not change. `onProgress` reports the number of chunks done. It works from the stored chunk text, so documents are not parsed or chunked again. Pause ingestion while it runs.
 
 ### Filters
 
@@ -216,7 +234,7 @@ await rag.retrieve('Budi', { filter: { must: { city: 'Jakarta' } } });
 
 ### Errors
 
-The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL` or `ADAPTER_ERROR`.
+The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL`, `ADAPTER_ERROR`, `EMBEDDING_MISMATCH` or `UNSUPPORTED` (the store lacks an optional method the call needs).
 
 ## Hono integration (`@aliusmn/hono-rag`)
 
@@ -337,6 +355,8 @@ const store = new QdrantStore({
 
 Other options: `client` (reuse a `QdrantClient`), `distance` (`'Cosine'` by default, or `'Dot'`) and `name`.
 
+The embedding model check needs Qdrant 1.16 or newer.
+
 ### PostgreSQL (`@aliusmn/rag-store-pgvector`)
 
 ```bash
@@ -367,7 +387,7 @@ PgVectorStore.fromUrl(process.env.DATABASE_URL!, { table: 'rag_chunks' });
 
 ## Writing a vector store adapter
 
-Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `ping`, `close`) and run the shared contract suite with Vitest:
+Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `scan`, `getIndexInfo`, `setIndexInfo`, `ping`, `close`) and run the shared contract suite with Vitest:
 
 ```ts
 import { runVectorStoreContract } from '@aliusmn/rag-core/testing';

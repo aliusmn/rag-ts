@@ -291,6 +291,60 @@ export function runVectorStoreContract(
     );
 
     it(
+      'scan pages through every matching chunk once (if implemented)',
+      async () => {
+        if (!store.scan) return;
+        const chunks = Array.from({ length: 7 }, (_, i) =>
+          chunk('a', i, vec(dim, 0), { tenantId: i < 5 ? 't1' : 't2' }),
+        );
+        await store.upsert(chunks);
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        do {
+          const page = await store.scan({
+            limit: 2,
+            filter: { must: { tenantId: 't1' } },
+            ...(cursor !== undefined ? { cursor } : {}),
+          });
+          expect(page.chunks.length).toBeLessThanOrEqual(2);
+          for (const c of page.chunks) expect(c).not.toHaveProperty('vector');
+          // Rewriting a page while scanning, as reindex does, must not skip or repeat chunks.
+          await store.upsert(page.chunks.map((c) => ({ ...c, vector: vec(dim, 1) })));
+          seen.push(...page.chunks.map((c) => c.id));
+          cursor = page.cursor;
+        } while (cursor !== undefined && ++pages < 20);
+        expect(seen.sort()).toEqual(['a::0', 'a::1', 'a::2', 'a::3', 'a::4']);
+        expect((await store.scan({ limit: 100 })).chunks).toHaveLength(7);
+        expect(await store.scan({ limit: 5, filter: { must: { tenantId: 'none' } } })).toEqual({ chunks: [] });
+      },
+      t,
+    );
+
+    it(
+      'index info round-trips and is undefined before it is set (if implemented)',
+      async () => {
+        if (!store.getIndexInfo || !store.setIndexInfo) return;
+        expect(await store.getIndexInfo()).toBeUndefined();
+        await store.setIndexInfo({ dimension: dim, modelId: 'model-a', reindexing: true });
+        expect(await store.getIndexInfo()).toEqual({ dimension: dim, modelId: 'model-a', reindexing: true });
+        await store.setIndexInfo({ dimension: dim, modelId: 'model-b' });
+        await store.init({ dimension: dim });
+        expect(await store.getIndexInfo()).toEqual({ dimension: dim, modelId: 'model-b' });
+      },
+      t,
+    );
+
+    it(
+      'getIndexInfo works before init (if implemented)',
+      async () => {
+        const fresh = await factory();
+        expect(await fresh.getIndexInfo?.()).toBeUndefined();
+      },
+      t,
+    );
+
+    it(
       'deleteByFilter removes only matching chunks (if implemented)',
       async () => {
         if (!store.deleteByFilter) return;

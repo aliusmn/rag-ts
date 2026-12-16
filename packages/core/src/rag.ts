@@ -13,12 +13,15 @@ import type {
   Chunker,
   ChunkerSelector,
   Embedder,
+  IndexInfo,
   IngestDocument,
   IngestResult,
   Metadata,
   ParsedSection,
   Parser,
   PromptInput,
+  ReindexOptions,
+  ReindexResult,
   Reranker,
   RetrieveOptions,
   SearchHit,
@@ -82,6 +85,11 @@ export interface Rag {
   init(): Promise<void>;
   ingest(doc: IngestDocument): Promise<IngestResult>;
   ingest(docs: IngestDocument[]): Promise<IngestResult[]>;
+  /**
+   * Embeds stored chunks again from their text, without parsing or chunking. Needed after
+   * changing the embedding model. Pause ingestion while it runs.
+   */
+  reindex(opts?: ReindexOptions): Promise<ReindexResult>;
   /** Deletes documents and all their chunks. */
   remove(docIds: string | string[]): Promise<void>;
   /** Retrieval only, no LLM. */
@@ -129,9 +137,51 @@ export function createRag(config: RagConfig): Rag {
   };
   const retrievalCfg = { topK: config.retrieval?.topK ?? 5, minScore: config.retrieval?.minScore };
 
+  const indexInfo = (): IndexInfo => ({
+    dimension: embedder.dimension,
+    ...(embedder.modelId !== undefined ? { modelId: embedder.modelId } : {}),
+  });
+
+  /** Creates the index and refuses to use one that was built with another embedding model. */
+  async function openIndex(): Promise<void> {
+    const stored = await store.getIndexInfo?.();
+    if (stored) {
+      checkDimension(stored);
+      if (stored.reindexing) {
+        throw new RagError(
+          'EMBEDDING_MISMATCH',
+          `Store "${store.name}" has an unfinished reindex. Run rag.reindex() to complete it.`,
+        );
+      }
+      if (modelChanged(stored)) {
+        throw new RagError(
+          'EMBEDDING_MISMATCH',
+          `Store "${store.name}" was built with embedding model "${stored.modelId}", but "${embedder.modelId}" is configured. ` +
+            'Run rag.reindex() to embed the stored chunks again, or switch back.',
+        );
+      }
+    }
+    await store.init({ dimension: embedder.dimension });
+    if (!stored || (stored.modelId === undefined && embedder.modelId !== undefined)) {
+      await store.setIndexInfo?.(indexInfo());
+    }
+  }
+
+  const modelChanged = (stored: IndexInfo) =>
+    stored.modelId !== undefined && embedder.modelId !== undefined && stored.modelId !== embedder.modelId;
+
+  function checkDimension(stored: IndexInfo): void {
+    if (stored.dimension === embedder.dimension) return;
+    throw new RagError(
+      'EMBEDDING_MISMATCH',
+      `Store "${store.name}" holds ${stored.dimension}-dimensional vectors, but the embedder produces ${embedder.dimension}. ` +
+        'Configure a new collection or table and fill it with rag.reindex({ from: oldStore }).',
+    );
+  }
+
   let initPromise: Promise<void> | undefined;
   const init = () => {
-    initPromise ??= store.init({ dimension: embedder.dimension }).catch((err) => {
+    initPromise ??= openIndex().catch((err) => {
       initPromise = undefined; // allow a retry after e.g. the DB comes up
       throw err;
     });
@@ -161,6 +211,20 @@ export function createRag(config: RagConfig): Rag {
       ),
     );
     return results.flat();
+  }
+
+  async function embedChunks(chunks: Chunk[]): Promise<ChunkWithVector[]> {
+    const vectors = await embedAll(chunks.map((c) => c.text));
+    return chunks.map((c, i) => {
+      const vector = vectors[i]!;
+      if (vector.length !== embedder.dimension) {
+        throw new RagError(
+          'ADAPTER_ERROR',
+          `Embedder returned a ${vector.length}-dimensional vector, expected ${embedder.dimension}`,
+        );
+      }
+      return { ...c, vector };
+    });
   }
 
   async function ingestOne(doc: IngestDocument): Promise<IngestResult> {
@@ -217,17 +281,7 @@ export function createRag(config: RagConfig): Rag {
     }));
 
     // 5. Embed (before touching the store, so a failed embed leaves the old version intact).
-    const vectors = await embedAll(chunks.map((c) => c.text));
-    const withVectors: ChunkWithVector[] = chunks.map((c, i) => {
-      const vector = vectors[i]!;
-      if (vector.length !== embedder.dimension) {
-        throw new RagError(
-          'ADAPTER_ERROR',
-          `Embedder returned a ${vector.length}-dimensional vector, expected ${embedder.dimension}`,
-        );
-      }
-      return { ...c, vector };
-    });
+    const withVectors = await embedChunks(chunks);
 
     // 6-7. Replace the old version: delete all its chunks, then upsert the new ones.
     await store.deleteByDocId([doc.docId]);
@@ -256,6 +310,48 @@ export function createRag(config: RagConfig): Rag {
     const results: IngestResult[] = [];
     for (const d of docs) results.push(await ingestOne(d));
     return results;
+  }
+
+  async function reindex({ filter, from, onProgress }: ReindexOptions = {}): Promise<ReindexResult> {
+    const started = Date.now();
+    const source = from ?? store;
+    if (from === store) throw new RagError('INVALID_INPUT', '`from` must be a different store');
+    if (!source.scan) throw new RagError('UNSUPPORTED', `Store "${source.name}" does not support reindex()`);
+
+    if (from) {
+      await init();
+    } else {
+      // Not init(): that refuses a changed model, which is what this call is here to fix.
+      const stored = await store.getIndexInfo?.();
+      if (stored) checkDimension(stored);
+      const switching = !!stored && (stored.reindexing === true || modelChanged(stored));
+      if (switching && filter) {
+        throw new RagError(
+          'INVALID_INPUT',
+          'The embedding model changed, so every chunk must be reindexed. Call reindex() without a filter.',
+        );
+      }
+      await store.init({ dimension: embedder.dimension });
+      // Until this finishes the index holds vectors from both models, so nobody should search it.
+      if (switching) await store.setIndexInfo?.({ ...indexInfo(), reindexing: true });
+    }
+
+    let chunks = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await source.scan({
+        limit: ingestCfg.batchSize * ingestCfg.concurrency,
+        ...(filter ? { filter } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      for (const batch of chunkArray(await embedChunks(page.chunks), ingestCfg.batchSize)) await store.upsert(batch);
+      chunks += page.chunks.length;
+      cursor = page.cursor;
+      onProgress?.(chunks);
+    } while (cursor !== undefined);
+
+    if (!from && !filter) await store.setIndexInfo?.(indexInfo());
+    return { chunks, durationMs: Date.now() - started };
   }
 
   async function retrieve(query: string, opts: RetrieveOptions = {}): Promise<SearchHit[]> {
@@ -313,6 +409,7 @@ export function createRag(config: RagConfig): Rag {
     embedder,
     init,
     ingest,
+    reindex,
     async remove(docIds) {
       const ids = Array.isArray(docIds) ? docIds : [docIds];
       if (ids.length === 0) return;

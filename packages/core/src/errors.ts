@@ -6,7 +6,11 @@ export type RagErrorCode =
   /** The input is malformed (empty docId, wrong vector size, ...). */
   | 'INVALID_INPUT'
   /** An embedder or store returned something inconsistent. */
-  | 'ADAPTER_ERROR';
+  | 'ADAPTER_ERROR'
+  /** The stored vectors were made with another embedding model. Run `reindex()`. */
+  | 'EMBEDDING_MISMATCH'
+  /** The configured store does not implement an optional method this feature needs. */
+  | 'UNSUPPORTED';
 
 /** Errors the core raises on purpose. HTTP adapters map `INVALID_INPUT`/`NO_PARSER` to 4xx. */
 export class RagError extends Error {

@@ -2,7 +2,10 @@ import type {
   Chunk,
   ChunkWithVector,
   Filter,
+  IndexInfo,
   Metadata,
+  ScanOptions,
+  ScanPage,
   SearchHit,
   SearchOptions,
   VectorStore,
@@ -49,6 +52,8 @@ export class PgVectorStore implements VectorStore {
   private readonly tableName: string;
   /** Quoted, safe to put in SQL. */
   private readonly table: string;
+  /** One row describing the embedding model. */
+  private readonly infoTable: string;
   private iterativeScan: boolean | undefined;
 
   constructor(opts: PgVectorStoreOptions) {
@@ -74,6 +79,7 @@ export class PgVectorStore implements VectorStore {
     this.schema = match[1];
     this.tableName = match[2]!;
     this.table = this.relation('');
+    this.infoTable = this.relation('_info');
   }
 
   static fromUrl(connectionString: string, opts: Omit<PgVectorStoreOptions, 'pool' | 'connectionString'> = {}) {
@@ -100,6 +106,9 @@ export class PgVectorStore implements VectorStore {
           metadata jsonb NOT NULL,
           embedding vector(${dimension}) NOT NULL
         )`,
+      );
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS ${this.infoTable} (id int PRIMARY KEY CHECK (id = 1), info jsonb NOT NULL)`,
       );
       const { rows } = await client.query<{ dimension: number }>(
         `SELECT atttypmod AS dimension FROM pg_attribute WHERE attrelid = $1::regclass AND attname = 'embedding'`,
@@ -182,6 +191,32 @@ export class PgVectorStore implements VectorStore {
       params,
     );
     return rows.map(toChunk);
+  }
+
+  async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {
+    const params: unknown[] = [limit + 1, cursor ?? null];
+    const where = toSqlWhere(filter, params);
+    const { rows } = await this.pool.query<Row>(
+      `SELECT id, doc_id, text, metadata FROM ${this.table}
+       WHERE ($2::text IS NULL OR id > $2::text) AND ${where} ORDER BY id LIMIT $1`,
+      params,
+    );
+    const chunks = rows.slice(0, limit).map(toChunk);
+    return { chunks, ...(rows.length > limit ? { cursor: chunks[chunks.length - 1]!.id } : {}) };
+  }
+
+  async getIndexInfo(): Promise<IndexInfo | undefined> {
+    const found = await this.pool.query<{ t: string | null }>('SELECT to_regclass($1)::text AS t', [this.infoTable]);
+    if (!found.rows[0]?.t) return undefined;
+    const { rows } = await this.pool.query<{ info: IndexInfo }>(`SELECT info FROM ${this.infoTable}`);
+    return rows[0]?.info;
+  }
+
+  async setIndexInfo(info: IndexInfo): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO ${this.infoTable} (id, info) VALUES (1, $1::jsonb) ON CONFLICT (id) DO UPDATE SET info = EXCLUDED.info`,
+      [JSON.stringify(info)],
+    );
   }
 
   async ping(): Promise<void> {

@@ -2,7 +2,10 @@ import type {
   Chunk,
   ChunkWithVector,
   Filter,
+  IndexInfo,
   Metadata,
+  ScanOptions,
+  ScanPage,
   SearchHit,
   SearchOptions,
   VectorStore,
@@ -133,6 +136,42 @@ export class QdrantStore implements VectorStore {
     if (!qFilter || limit < 1) return [];
     const { points } = await this.client.scroll(this.collection, { filter: qFilter, limit, with_payload: true });
     return points.map((p) => toChunk(p.payload));
+  }
+
+  async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {
+    const qFilter = toQdrantFilter(filter);
+    if (!qFilter) return { chunks: [] };
+    const page = await this.client.scroll(this.collection, {
+      filter: qFilter,
+      limit,
+      with_payload: true,
+      ...(cursor !== undefined ? { offset: cursor } : {}),
+    });
+    return {
+      chunks: page.points.map((p) => toChunk(p.payload)),
+      ...(typeof page.next_page_offset === 'string' ? { cursor: page.next_page_offset } : {}),
+    };
+  }
+
+  /** Kept in the collection's metadata, which needs Qdrant 1.16 or newer. */
+  async getIndexInfo(): Promise<IndexInfo | undefined> {
+    if (!(await this.exists())) return undefined;
+    const { config } = await this.collectionInfo();
+    const info = config.metadata?.ragIndexInfo as (IndexInfo & { modelId?: string | null }) | null | undefined;
+    if (!info) return undefined;
+    return {
+      dimension: info.dimension,
+      ...(info.modelId ? { modelId: info.modelId } : {}),
+      ...(info.reindexing ? { reindexing: true } : {}),
+    };
+  }
+
+  async setIndexInfo(info: IndexInfo): Promise<void> {
+    // Every field is written, in case the server merges objects instead of replacing them.
+    const { dimension, modelId = null, reindexing = false } = info;
+    await this.client.updateCollection(this.collection, {
+      metadata: { ragIndexInfo: { dimension, modelId, reindexing } },
+    });
   }
 
   async ping(): Promise<void> {
