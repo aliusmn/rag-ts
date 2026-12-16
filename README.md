@@ -68,19 +68,19 @@ For Hono there is a ready-made integration; see [Hono integration](#hono-integra
 
 ### `createRag(config)`
 
-| Option          | Default       | Description                                                                                               |
-| --------------- | ------------- | --------------------------------------------------------------------------------------------------------- |
-| `store`         | required      | A `VectorStore` (e.g. `new MemoryStore()`)                                                                |
-| `embedder`      | required      | An `Embedder`, usually `aiSdkEmbedder(model, dimension)`                                                  |
-| `model`         | none          | AI SDK language model, needed only for `answer()`                                                         |
-| `chunker`       | auto          | One chunker for everything. If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
-| `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                        |
-| `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                  |
-| `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                       |
-| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook               |
-| `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                 |
-| `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                           |
-| `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                           |
+| Option          | Default       | Description                                                                                                                                                    |
+| --------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `store`         | required      | A `VectorStore` (e.g. `new MemoryStore()`)                                                                                                                     |
+| `embedder`      | required      | An `Embedder`, usually `aiSdkEmbedder(model, dimension)`                                                                                                       |
+| `model`         | none          | AI SDK language model, needed only for `answer()`                                                                                                              |
+| `chunker`       | auto          | A chunker, or a function that picks one per section (see [Chunkers](#chunkers)). If omitted: `MarkdownChunker` for Markdown/HTML, `RecursiveChunker` otherwise |
+| `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                                                                             |
+| `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                                                                       |
+| `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                                                                            |
+| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook                                                                    |
+| `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                                                                      |
+| `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                                                                                |
+| `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                                                                                |
 
 ### Methods
 
@@ -152,6 +152,20 @@ Keys are ANDed; a missing key never matches `must`; an empty array matches nothi
 new RecursiveChunker({ size: 800, overlap: 100, lengthFunction, separators });
 new MarkdownChunker({ size: 800, overlap: 100, breadcrumb: true, maxHeadingDepth: 6 });
 ```
+
+To use different chunkers for different documents, pass a function. It receives each parsed section, whose `metadata` includes the document's own metadata; return `undefined` for the automatic choice:
+
+```ts
+createRag({
+  store,
+  embedder,
+  chunker: (section) => (section.metadata.type === 'faq' ? new RecursiveChunker({ size: 300, overlap: 0 }) : undefined),
+});
+```
+
+You can also write your own: a `Chunker` has one method, `split(text, metadata)`, which returns `{ text, metadata }[]` or a promise of it.
+
+Changing the chunker does not re-chunk documents that are already stored, because unchanged documents are skipped. Ingest them again with `force: true`.
 
 Sizes are measured in tokens, approximated as 4 characters per token. Pass a real tokenizer as `lengthFunction` for exact budgets.
 

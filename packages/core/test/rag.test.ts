@@ -100,6 +100,32 @@ describe('createRag: ingest', () => {
     expect(embedder.calls.map((c) => c.length)).toEqual([3, 3, 1]);
   });
 
+  it('accepts an async chunker', async () => {
+    const rag = createRag({
+      store: tinyStore(),
+      embedder: fakeEmbedder(),
+      chunker: { split: async (t, m) => t.split('|').map((text) => ({ text, metadata: m })) },
+    });
+    expect((await rag.ingest({ docId: 'd', input: { kind: 'text', text: 'a|b' } })).chunks).toBe(2);
+  });
+
+  it('picks a chunker per section, falling back to the automatic choice', async () => {
+    const store = tinyStore();
+    const rag = createRag({
+      store,
+      embedder: fakeEmbedder(),
+      chunker: (s) =>
+        s.metadata.type === 'list'
+          ? { split: (t, m) => t.split('|').map((text) => ({ text, metadata: m })) }
+          : undefined,
+    });
+    await rag.ingest([
+      { docId: 'l', input: { kind: 'text', text: 'a|b' }, metadata: { type: 'list' } },
+      { docId: 'm', input: { kind: 'text', text: '# A\none|two', format: 'markdown' } },
+    ]);
+    expect([...store.rows.values()].map((r) => r.text)).toEqual(['a', 'b', '[A]\n# A\none|two']);
+  });
+
   it('retries failed embedding batches', async () => {
     const inner = fakeEmbedder();
     let failures = 2;

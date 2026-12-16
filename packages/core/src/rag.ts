@@ -7,8 +7,10 @@ import type {
   AnswerOptions,
   AnswerResult,
   Chunk,
+  ChunkPiece,
   ChunkWithVector,
   Chunker,
+  ChunkerSelector,
   Embedder,
   IngestDocument,
   IngestResult,
@@ -53,10 +55,11 @@ export interface RagConfig {
   /** Language model used by `answer()`. Optional if you only ingest/retrieve. */
   model?: LanguageModel;
   /**
-   * Chunker for every document. When omitted, Markdown/HTML sections use
-   * `MarkdownChunker` and everything else `RecursiveChunker` (800 tokens, 100 overlap).
+   * One chunker for every document, or a function that picks one per section. When omitted
+   * (or when the function returns `undefined`), Markdown/HTML sections use `MarkdownChunker`
+   * and everything else `RecursiveChunker` (800 tokens, 100 overlap).
    */
-  chunker?: Chunker;
+  chunker?: Chunker | ChunkerSelector;
   /** Extra parsers, tried in order before the built-in text/Markdown/HTML parser. */
   parsers?: Parser[];
   reranker?: Reranker;
@@ -132,8 +135,10 @@ export function createRag(config: RagConfig): Rag {
     return initPromise;
   };
 
-  const chunkerFor = (section: ParsedSection): Chunker =>
-    config.chunker ?? (section.metadata.format === 'markdown' ? markdown : recursive);
+  const chunkerFor = (section: ParsedSection): Chunker => {
+    const chosen = typeof config.chunker === 'function' ? config.chunker(section) : config.chunker;
+    return chosen ?? (section.metadata.format === 'markdown' ? markdown : recursive);
+  };
 
   async function embedAll(texts: string[]): Promise<number[][]> {
     const batches = chunkArray(texts, ingestCfg.batchSize);
@@ -188,7 +193,11 @@ export function createRag(config: RagConfig): Rag {
       (doc.input.kind === 'file' ? doc.input.filename : doc.input.kind === 'url' ? doc.input.url : 'text');
     const ingestedAt = new Date().toISOString();
     const userMeta = stripReserved(doc.metadata ?? {});
-    const pieces = sections.flatMap((s) => chunkerFor(s).split(s.text, { ...s.metadata, source, ...userMeta }));
+    const pieces: ChunkPiece[] = [];
+    for (const s of sections) {
+      const section: ParsedSection = { ...s, metadata: { ...s.metadata, source, ...userMeta } };
+      for (const p of await chunkerFor(section).split(section.text, section.metadata)) pieces.push(p);
+    }
     const chunks: Chunk[] = pieces.map((p, i) => ({
       id: `${doc.docId}::${i}`,
       docId: doc.docId,

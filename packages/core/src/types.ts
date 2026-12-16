@@ -71,8 +71,14 @@ export interface ChunkPiece {
   metadata: Metadata;
 }
 export interface Chunker {
-  split(text: string, meta: Metadata): ChunkPiece[];
+  /** May be async, e.g. for chunkers that call an embedding model. */
+  split(text: string, meta: Metadata): ChunkPiece[] | Promise<ChunkPiece[]>;
 }
+/**
+ * Picks a chunker per parsed section. `section.metadata` already includes the document's
+ * own metadata and `source`. Return `undefined` to use the automatic choice.
+ */
+export type ChunkerSelector = (section: ParsedSection) => Chunker | undefined;
 
 // 4. Parser: turns a source (text, file, URL) into text sections.
 export type ParserInput =
