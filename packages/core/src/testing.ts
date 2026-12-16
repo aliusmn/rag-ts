@@ -291,6 +291,28 @@ export function runVectorStoreContract(
     );
 
     it(
+      'updateMetadata merges into matching chunks only (if implemented)',
+      async () => {
+        if (!store.updateMetadata) return;
+        await store.upsert([
+          chunk('a', 0, vec(dim, 0), { keep: 1, acl: ['user:x', 'user:y'] }),
+          chunk('a', 1, vec(dim, 0, 0.1)),
+          chunk('b', 0, vec(dim, 0, 0.2), { acl: ['user:x'] }),
+        ]);
+        await store.updateMetadata({ must: { docId: 'a' } }, { acl: ['group:hr'] });
+        const hits = await store.search(vec(dim, 0), { topK: 10 });
+        expect(hits.map((h) => [h.id, h.metadata.acl])).toEqual([
+          ['a::0', ['group:hr']],
+          ['a::1', ['group:hr']],
+          ['b::0', ['user:x']],
+        ]);
+        expect(hits[0]!.metadata).toMatchObject({ docId: 'a', chunkIndex: 0, keep: 1 });
+        expect(await store.search(vec(dim, 0), { topK: 10, filter: { must: { acl: 'group:hr' } } })).toHaveLength(2);
+      },
+      t,
+    );
+
+    it(
       'scan pages through every matching chunk once (if implemented)',
       async () => {
         if (!store.scan) return;

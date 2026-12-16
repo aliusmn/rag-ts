@@ -38,6 +38,7 @@ const RAG_STATUS: Record<string, ContentfulStatusCode> = {
   INVALID_INPUT: 400,
   NO_PARSER: 415,
   FORBIDDEN: 403,
+  NOT_FOUND: 404,
   NO_MODEL: 501,
   UNSUPPORTED: 501,
 };

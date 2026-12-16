@@ -77,6 +77,7 @@ For Hono there is a ready-made integration; see [Hono integration](#hono-integra
 | `model`         | none          | AI SDK language model, needed only for `answer()`                                                                                                                                         |
 | `chunker`       | auto          | A chunker, or a function that picks one per section (see [Chunkers](#chunkers)). If omitted: `MarkdownChunker` for Markdown/HTML, `TableChunker` for tables, `RecursiveChunker` otherwise |
 | `parsers`       | `[]`          | Extra parsers, tried before the built-in text/Markdown/HTML parser                                                                                                                        |
+| `authorize`     | none          | Asks your own permission system which documents may be read, see [Access control](#access-control)                                                                                        |
 | `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                                                                                                  |
 | `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                                                                                                       |
 | `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook                                                                                               |
@@ -96,6 +97,7 @@ await rag.ingest([
 
 await rag.reindex(); // embeds stored chunks again, see "Changing the embedding model"
 
+await rag.updateAccess('leave', { groups: ['hr'] }); // see "Access control"
 await rag.remove(['leave']); // deletes a document and all its chunks
 
 const hits = await rag.retrieve('annual leave', { topK: 5, filter: { must: { tenantId: 't1' } } });
@@ -119,7 +121,43 @@ One `rag.ingest()` call runs every step and is safe to repeat for the same docum
 6. **Replace**: old chunks are deleted (no orphans when a document gets shorter), then new ones are upserted.
 7. **Report**: returns `{ docId, chunks, skipped, durationMs }` and calls `onIngested`.
 
-Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkIndex`, `contentHash`, `ingestedAt` and `source`; user metadata cannot override these reserved keys.
+Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkIndex`, `contentHash`, `ingestedAt` and `source`, plus `acl` if it has one; user metadata cannot override these reserved keys.
+
+### Access control
+
+Give a document an ACL when you ingest it, and say who is asking when you search:
+
+```ts
+await rag.ingest({
+  docId: 'salaries',
+  input: { kind: 'text', text: '...' },
+  acl: { users: ['ann'], groups: ['hr'] }, // or 'public'
+});
+
+await rag.retrieve('salary bands', { access: { userId: 'bob', groups: ['hr'] } }); // found through the group
+await rag.retrieve('salary bands', { access: {} }); // anonymous: public documents only
+
+await rag.updateAccess('salaries', { users: ['ann'] }); // takes effect without embedding again
+```
+
+- The check runs inside the vector DB query, so `topK` still returns the best documents the person may read. `answer()` takes the same `access`.
+- **Documents without an ACL are hidden** from searches that pass `access`. Make them visible with `updateAccess(docId, 'public')`.
+- **Searches without `access` skip the check**, which is meant for trusted server code.
+- Ingesting a document again without `acl` keeps its current one.
+
+If permissions live in another system, use `authorize`. It receives the docIds found by each search and returns those that may be read; everything else is dropped before reranking and before the LLM sees it:
+
+```ts
+createRag({
+  store,
+  embedder,
+  authorize: (docIds, access) => permissions.filterReadable(access?.userId, docIds),
+});
+```
+
+It is an extra check on top of the ACL, not a replacement. If the other system alone should decide, ingest documents with `acl: 'public'`; otherwise searches with `access` hide them before `authorize` runs.
+
+The search widens until it has enough readable results, up to about 1,000 candidates. Prefer ACLs when most people can read only a small part of the documents.
 
 ### Changing the embedding model
 
@@ -234,7 +272,7 @@ await rag.retrieve('Budi', { filter: { must: { city: 'Jakarta' } } });
 
 ### Errors
 
-The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL`, `ADAPTER_ERROR`, `EMBEDDING_MISMATCH`, `FORBIDDEN` or `UNSUPPORTED` (the store lacks an optional method the call needs).
+The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL`, `ADAPTER_ERROR`, `EMBEDDING_MISMATCH`, `FORBIDDEN`, `NOT_FOUND` or `UNSUPPORTED` (the store lacks an optional method the call needs).
 
 ## Hono integration (`@aliusmn/hono-rag`)
 
@@ -272,13 +310,14 @@ curl -N -X POST localhost:3000/rag/ask -H 'content-type: application/json' \
 
 ### Routes from `ragRoutes(rag, options)`
 
-| Method   | Path                | Body                                                                              | Response                                 |
-| -------- | ------------------- | --------------------------------------------------------------------------------- | ---------------------------------------- |
-| `POST`   | `/ingest`           | `{ docId, text, format?, metadata?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }`                        |
-| `DELETE` | `/documents/:docId` | –                                                                                 | `204`                                    |
-| `POST`   | `/search`           | `{ query, topK?, minScore?, filter? }` (topK ≤ 50)                                | `200 { hits }`                           |
-| `POST`   | `/ask`              | `{ question, topK?, minScore?, filter?, stream? }`                                | SSE stream, or JSON with `stream: false` |
-| `GET`    | `/health`           | –                                                                                 | `200 { ok, store }` or `503`             |
+| Method   | Path                       | Body                                                                                    | Response                                 |
+| -------- | -------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `POST`   | `/ingest`                  | `{ docId, text, format?, metadata?, acl?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }`                        |
+| `DELETE` | `/documents/:docId`        | –                                                                                       | `204`                                    |
+| `PUT`    | `/documents/:docId/access` | `"public"` or `{ users?, groups? }`                                                     | `204`, or `404`                          |
+| `POST`   | `/search`                  | `{ query, topK?, minScore?, filter? }` (topK ≤ 50)                                      | `200 { hits }`                           |
+| `POST`   | `/ask`                     | `{ question, topK?, minScore?, filter?, stream? }`                                      | SSE stream, or JSON with `stream: false` |
+| `GET`    | `/health`                  | –                                                                                       | `200 { ok, store }` or `503`             |
 
 `/ask` streams Server-Sent Events: one `sources` event (the hits, JSON), then `delta` events (JSON-encoded text pieces), then `done` (`{ text }`). If the model fails mid-answer the stream ends with an `error` event instead of `done`. With `stream: false` the response is `{ answer, sources }`.
 
@@ -312,6 +351,18 @@ Return `{}` for users without restrictions, such as administrators. Returning no
 
 Without Hono, pass the same filter yourself: `rag.retrieve(query, { filter })`, `rag.ingest(docs, { scope: filter })` and `rag.remove(docId, { scope: filter })`.
 
+### Document permissions
+
+`resolveAccess` tells search and ask who is asking, so they only use documents that person may read (see [Access control](#access-control)):
+
+```ts
+ragRoutes(rag, {
+  resolveAccess: (c) => ({ userId: c.get('user').id, groups: c.get('user').groups }),
+});
+```
+
+Returning nothing means an anonymous visitor, who sees public documents only. It does not limit who may ingest, delete or change access; protect those routes with `auth`. ACLs are never included in responses.
+
 ### Error responses
 
 All errors share one shape:
@@ -331,6 +382,7 @@ All errors share one shape:
 | 400    | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_INPUT`               |
 | 401    | from your `auth` middleware                                       |
 | 403    | `FORBIDDEN`                                                       |
+| 404    | `NOT_FOUND`                                                       |
 | 413    | `PAYLOAD_TOO_LARGE`                                               |
 | 415    | `NO_PARSER`                                                       |
 | 501    | `NO_MODEL`, `UNSUPPORTED`                                         |
@@ -406,7 +458,7 @@ PgVectorStore.fromUrl(process.env.DATABASE_URL!, { table: 'rag_chunks' });
 
 ## Writing a vector store adapter
 
-Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `scan`, `getIndexInfo`, `setIndexInfo`, `ping`, `close`) and run the shared contract suite with Vitest:
+Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `updateMetadata`, `scan`, `getIndexInfo`, `setIndexInfo`, `ping`, `close`) and run the shared contract suite with Vitest:
 
 ```ts
 import { runVectorStoreContract } from '@aliusmn/rag-core/testing';

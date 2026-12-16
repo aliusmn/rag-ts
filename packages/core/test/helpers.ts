@@ -52,6 +52,9 @@ export function tinyStore(): VectorStore & { rows: Map<string, ChunkWithVector> 
     async deleteByDocId(ids) {
       for (const [k, r] of rows) if (ids.includes(r.docId)) rows.delete(k);
     },
+    async updateMetadata(filter, patch) {
+      for (const r of rows.values()) if (matchesFilter(r.metadata, filter)) Object.assign(r.metadata, patch);
+    },
     async deleteByFilter(filter) {
       for (const [k, r] of rows) if (matchesFilter(r.metadata, filter)) rows.delete(k);
     },

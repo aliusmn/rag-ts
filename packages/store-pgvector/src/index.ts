@@ -193,6 +193,12 @@ export class PgVectorStore implements VectorStore {
     return rows.map(toChunk);
   }
 
+  async updateMetadata(filter: Filter, patch: Metadata): Promise<void> {
+    const params: unknown[] = [JSON.stringify(patch)];
+    const where = toSqlWhere(filter, params);
+    await this.pool.query(`UPDATE ${this.table} SET metadata = metadata || $1::jsonb WHERE ${where}`, params);
+  }
+
   async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {
     const params: unknown[] = [limit + 1, cursor ?? null];
     const where = toSqlWhere(filter, params);

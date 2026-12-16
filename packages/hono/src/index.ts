@@ -1,11 +1,20 @@
-import { assertFilter, mergeFilters, type Filter, type Rag, type SearchHit } from '@aliusmn/rag-core';
+import {
+  assertFilter,
+  mergeFilters,
+  type Access,
+  type Acl,
+  type Filter,
+  type IngestDocument,
+  type Rag,
+  type SearchHit,
+} from '@aliusmn/rag-core';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { streamSSE } from 'hono/streaming';
 import type { z } from 'zod';
 import { errorJson, handleError, validationError } from './errors.js';
-import { askBodySchema, ingestBodySchema, searchBodySchema } from './schemas.js';
+import { aclSchema, askBodySchema, ingestBodySchema, searchBodySchema } from './schemas.js';
 
 export type { ErrorBody } from './errors.js';
 export { handleError } from './errors.js';
@@ -22,7 +31,7 @@ export function ragMiddleware(rag: Rag): MiddlewareHandler<{ Variables: RagVaria
   });
 }
 
-export type RagRouteName = 'ingest' | 'search' | 'ask' | 'delete' | 'health';
+export type RagRouteName = 'ingest' | 'search' | 'ask' | 'delete' | 'access' | 'health';
 
 export interface RagRoutesOptions {
   /** Turn routes off. All are on by default. */
@@ -39,6 +48,12 @@ export interface RagRoutesOptions {
    * delete, and is combined with the client's own filter, which can only narrow it.
    */
   resolveFilter?: (c: Context) => Filter | Promise<Filter>;
+  /**
+   * The person a search or question runs for, e.g.
+   * `(c) => ({ userId: c.get('user').id, groups: c.get('user').groups })`. When set, only
+   * documents whose ACL allows this person are used. Returning nothing means anonymous.
+   */
+  resolveAccess?: (c: Context) => Access | undefined | Promise<Access | undefined>;
   /** Max request body for ingest, in bytes. Default 20 MiB. */
   maxUploadBytes?: number;
   /** Max request body for search/ask, in bytes. Default 64 KiB. */
@@ -53,14 +68,14 @@ const DEFAULT_MAX_QUERY = 64 * 1024;
  *
  *   app.route('/rag', ragRoutes(rag, { auth: bearerAuth({ token }), authFor: ['ingest', 'delete'] }))
  *
- * POST /ingest · DELETE /documents/:docId · POST /search · POST /ask (SSE) · GET /health
+ * POST /ingest · DELETE /documents/:docId · PUT /documents/:docId/access · POST /search · POST /ask (SSE) · GET /health
  */
 export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
   const app = new Hono();
   app.onError(handleError);
 
   const enabled = (r: RagRouteName) => opts.routes?.[r] !== false;
-  const authFor = new Set<RagRouteName>(opts.authFor ?? ['ingest', 'search', 'ask', 'delete']);
+  const authFor = new Set<RagRouteName>(opts.authFor ?? ['ingest', 'search', 'ask', 'delete', 'access']);
   const noop: MiddlewareHandler = async (_c, next) => {
     await next();
   };
@@ -83,16 +98,20 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     return { scope };
   };
 
+  const accessOf = async (c: Context): Promise<Access | undefined> =>
+    opts.resolveAccess ? ((await opts.resolveAccess(c)) ?? {}) : undefined;
+
   if (enabled('ingest')) {
     app.post('/ingest', guard('ingest'), uploadLimit, async (c) => {
       const body = await parseJson(c, ingestBodySchema);
       if (body instanceof Response) return body;
       const docs = 'documents' in body ? body.documents : [body];
       const results = await rag.ingest(
-        docs.map((d) => ({
+        docs.map((d): IngestDocument => ({
           docId: d.docId,
           input: { kind: 'text' as const, text: d.text, ...(d.format ? { format: d.format } : {}) },
           ...(d.metadata ? { metadata: d.metadata } : {}),
+          ...(d.acl ? { acl: toAcl(d.acl) } : {}),
           ...(d.force ? { force: true } : {}),
         })),
         await scopeOf(c),
@@ -110,11 +129,20 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     });
   }
 
+  if (enabled('access')) {
+    app.put('/documents/:docId/access', guard('access'), queryLimit, async (c) => {
+      const body = await parseJson(c, aclSchema);
+      if (body instanceof Response) return body;
+      await rag.updateAccess(c.req.param('docId'), toAcl(body), await scopeOf(c));
+      return c.body(null, 204);
+    });
+  }
+
   if (enabled('search')) {
     app.post('/search', guard('search'), queryLimit, async (c) => {
       const body = await parseJson(c, searchBodySchema);
       if (body instanceof Response) return body;
-      const hits = await rag.retrieve(body.query, retrieveOpts(body, await scopeOf(c)));
+      const hits = await rag.retrieve(body.query, retrieveOpts(body, await scopeOf(c), await accessOf(c)));
       return c.json({ hits: hits.map(serializeHit) });
     });
   }
@@ -124,7 +152,7 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
       const body = await parseJson(c, askBodySchema);
       if (body instanceof Response) return body;
       const result = await rag.answer(body.question, {
-        ...retrieveOpts(body, await scopeOf(c)),
+        ...retrieveOpts(body, await scopeOf(c), await accessOf(c)),
         abortSignal: c.req.raw.signal,
       });
       const sources = result.sources.map(serializeHit);
@@ -178,15 +206,24 @@ async function parseJson<S extends z.ZodType>(c: Context, schema: S): Promise<z.
 function retrieveOpts(
   body: { topK?: number | undefined; minScore?: number | undefined; filter?: Filter | undefined },
   { scope }: { scope?: Filter },
+  access: Access | undefined,
 ) {
   const filter = mergeFilters(scope, body.filter);
   return {
     ...(body.topK !== undefined ? { topK: body.topK } : {}),
     ...(body.minScore !== undefined ? { minScore: body.minScore } : {}),
     ...(filter ? { filter } : {}),
+    ...(access ? { access } : {}),
   };
 }
 
+function toAcl(acl: z.infer<typeof aclSchema>): Acl {
+  if (acl === 'public') return acl;
+  return { ...(acl.users ? { users: acl.users } : {}), ...(acl.groups ? { groups: acl.groups } : {}) };
+}
+
 function serializeHit(h: SearchHit) {
-  return { id: h.id, docId: h.docId, text: h.text, score: h.score, metadata: h.metadata };
+  // Readers should not learn who else has access.
+  const { acl: _acl, ...metadata } = h.metadata;
+  return { id: h.id, docId: h.docId, text: h.text, score: h.score, metadata };
 }

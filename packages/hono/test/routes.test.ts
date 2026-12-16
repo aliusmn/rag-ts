@@ -369,6 +369,68 @@ describe('resolveFilter (multi-tenant)', () => {
   });
 });
 
+describe('resolveAccess (document ACL)', () => {
+  let secured: Hono;
+  beforeEach(async () => {
+    secured = new Hono().route(
+      '/rag',
+      ragRoutes(rag, {
+        resolveAccess: (c) => {
+          const userId = c.req.header('x-user');
+          return userId ? { userId, groups: c.req.header('x-groups')?.split(',') ?? [] } : undefined;
+        },
+      }),
+    );
+    const res = await secured.request(
+      '/rag/ingest',
+      json({
+        documents: [
+          { docId: 'open', text: 'leave open', acl: 'public' },
+          { docId: 'hr', text: 'leave hr', acl: { groups: ['hr'] } },
+          { docId: 'bob', text: 'leave bob', acl: { users: ['bob'] } },
+          { docId: 'unset', text: 'leave unset' },
+        ],
+      }),
+    );
+    expect(res.status).toBe(200);
+  });
+  const visible = async (headers: Record<string, string>) => {
+    const res = await secured.request('/rag/search', json({ query: 'leave', topK: 10 }, headers));
+    return (await res.json()).hits.map((h: { docId: string }) => h.docId).sort();
+  };
+
+  it('returns only documents the caller may read', async () => {
+    expect(await visible({})).toEqual(['open']);
+    expect(await visible({ 'x-user': 'bob' })).toEqual(['bob', 'open']);
+    expect(await visible({ 'x-user': 'ann', 'x-groups': 'hr,it' })).toEqual(['hr', 'open']);
+    const ask = await secured.request('/rag/ask', json({ question: 'leave?', stream: false }));
+    expect((await ask.json()).sources.map((s: { docId: string }) => s.docId)).toEqual(['open']);
+  });
+
+  it('changes access through PUT /documents/:docId/access', async () => {
+    const put = (id: string, body: unknown) =>
+      secured.request(`/rag/documents/${id}/access`, { ...json(body), method: 'PUT' });
+    expect((await put('bob', { users: ['ann'] })).status).toBe(204);
+    expect(await visible({ 'x-user': 'bob' })).toEqual(['open']);
+    expect(await visible({ 'x-user': 'ann' })).toEqual(['bob', 'open']);
+    expect((await put('missing', 'public')).status).toBe(404);
+    expect((await put('bob', { user: 'typo' })).status).toBe(400);
+  });
+
+  it('does not reveal ACLs in results or through filters', async () => {
+    const res = await secured.request('/rag/search', json({ query: 'leave' }, { 'x-user': 'bob' }));
+    expect(await res.text()).not.toContain('user:bob');
+    const probe = json({ query: 'leave', filter: { mustNot: { acl: 'user:bob' } } });
+    expect((await secured.request('/rag/search', probe)).status).toBe(400);
+  });
+
+  it('keeps access changes inside the tenant', async () => {
+    const a = new Hono().route('/rag', ragRoutes(rag, { resolveFilter: () => ({ must: { tenantId: 'other' } }) }));
+    expect((await a.request('/rag/documents/bob/access', { ...json('public'), method: 'PUT' })).status).toBe(404);
+    expect(await visible({})).toEqual(['open']);
+  });
+});
+
 describe('ragMiddleware', () => {
   it('exposes the instance as c.var.rag for custom routes', async () => {
     await rag.ingest({ docId: 'leave', input: { kind: 'text', text: 'Annual leave is twelve days.' } });

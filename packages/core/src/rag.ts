@@ -1,4 +1,5 @@
 import { streamText, type LanguageModel } from 'ai';
+import { ACL_KEY, accessFilter, aclToPrincipals } from './access.js';
 import { MarkdownChunker } from './chunkers/markdown.js';
 import { RecursiveChunker } from './chunkers/recursive.js';
 import { TableChunker } from './chunkers/table.js';
@@ -6,6 +7,8 @@ import { RagError } from './errors.js';
 import { textParser } from './parsers/builtin.js';
 import { assertFilter, matchesFilter, mergeFilters } from './filter.js';
 import type {
+  Access,
+  Acl,
   AnswerOptions,
   AnswerResult,
   Chunk,
@@ -71,6 +74,11 @@ export interface RagConfig {
   /** Extra parsers, tried in order before the built-in text/Markdown/HTML parser. */
   parsers?: Parser[];
   reranker?: Reranker;
+  /**
+   * Asks an external permission system which of these documents may be read; return the allowed
+   * ids. Runs on every search, after the filter and ACL, and before reranking.
+   */
+  authorize?: (docIds: string[], access: Access | undefined) => string[] | Promise<string[]>;
   retrieval?: RetrievalConfig;
   ingest?: IngestConfig;
   /** Builds the user prompt for `answer()`. */
@@ -93,6 +101,8 @@ export interface Rag {
    * changing the embedding model. Pause ingestion while it runs.
    */
   reindex(opts?: ReindexOptions): Promise<ReindexResult>;
+  /** Changes who may read a document, without embedding it again. */
+  updateAccess(docId: string, acl: Acl, opts?: WriteOptions): Promise<void>;
   /** Deletes documents and all their chunks. */
   remove(docIds: string | string[], opts?: WriteOptions): Promise<void>;
   /** Retrieval only, no LLM. */
@@ -105,7 +115,7 @@ export interface Rag {
 }
 
 /** Metadata keys the core sets on every chunk; user metadata cannot override them. */
-export const RESERVED_METADATA_KEYS = ['docId', 'chunkIndex', 'contentHash', 'ingestedAt'] as const;
+export const RESERVED_METADATA_KEYS = ['docId', 'chunkIndex', 'contentHash', 'ingestedAt', ACL_KEY] as const;
 
 export const DEFAULT_SYSTEM_PROMPT =
   'You answer questions using only the provided context. ' +
@@ -252,9 +262,13 @@ export function createRag(config: RagConfig): Rag {
 
     // 3. Change detection: skip if the stored version has the same hash.
     const contentHash = await sha256Hex(stableStringify({ sections, metadata: doc.metadata ?? {} }));
-    if (!doc.force && store.fetchByFilter) {
-      const [existing] = await store.fetchByFilter({ must: { docId: doc.docId } }, 1);
-      if (existing?.metadata.contentHash === contentHash) {
+    const [existing] = (await store.fetchByFilter?.({ must: { docId: doc.docId } }, 1)) ?? [];
+    const storedAcl = existing?.metadata[ACL_KEY];
+    const acl = doc.acl !== undefined ? aclToPrincipals(doc.acl) : storedAcl;
+    if (!doc.force && existing?.metadata.contentHash === contentHash) {
+      const aclChanged = acl !== undefined && stableStringify(acl) !== stableStringify(storedAcl);
+      if (!aclChanged || store.updateMetadata) {
+        if (aclChanged) await store.updateMetadata!({ must: { docId: doc.docId } }, { [ACL_KEY]: acl });
         const result: IngestResult = { docId: doc.docId, chunks: 0, skipped: true, durationMs: Date.now() - started };
         await config.ingest?.onIngested?.(result);
         return result;
@@ -280,7 +294,14 @@ export function createRag(config: RagConfig): Rag {
       id: `${doc.docId}::${i}`,
       docId: doc.docId,
       text: p.text,
-      metadata: { ...stripReserved(p.metadata), docId: doc.docId, chunkIndex: i, contentHash, ingestedAt },
+      metadata: {
+        ...stripReserved(p.metadata),
+        docId: doc.docId,
+        chunkIndex: i,
+        contentHash,
+        ingestedAt,
+        ...(acl !== undefined ? { [ACL_KEY]: acl } : {}),
+      },
     }));
 
     // 5. Embed (before touching the store, so a failed embed leaves the old version intact).
@@ -391,12 +412,30 @@ export function createRag(config: RagConfig): Rag {
     const minScore = opts.minScore ?? retrievalCfg.minScore;
     const vector = await embedder.embedQuery(query);
     const candidates = config.reranker ? Math.max(topK, config.retrieval?.rerankCandidates ?? topK * 4) : topK;
-    const hits = await store.search(vector, {
-      topK: candidates,
-      ...(opts.filter ? { filter: opts.filter } : {}),
-      ...(minScore !== undefined ? { minScore } : {}),
-    });
+    const filter = mergeFilters(opts.filter, opts.access && accessFilter(opts.access));
+    const search = (limit: number) =>
+      store.search(vector, {
+        topK: limit,
+        ...(filter ? { filter } : {}),
+        ...(minScore !== undefined ? { minScore } : {}),
+      });
+    const hits = config.authorize
+      ? await searchAuthorized(search, candidates, config.authorize, opts.access)
+      : await search(candidates);
     return config.reranker ? config.reranker.rerank(query, hits, topK) : hits;
+  }
+
+  async function updateAccess(docId: string, acl: Acl, { scope }: WriteOptions = {}): Promise<void> {
+    await init();
+    if (!store.updateMetadata || !store.fetchByFilter) {
+      throw new RagError('UNSUPPORTED', `Store "${store.name}" does not support updateAccess()`);
+    }
+    assertFilter(scope);
+    const principals = aclToPrincipals(acl);
+    const filter = mergeFilters({ must: { docId } }, scope)!;
+    const [existing] = await store.fetchByFilter(filter, 1);
+    if (!existing) throw new RagError('NOT_FOUND', `Document "${docId}" not found`);
+    await store.updateMetadata(filter, { [ACL_KEY]: principals });
   }
 
   async function answer(question: string, opts: AnswerOptions = {}): Promise<AnswerResult> {
@@ -440,6 +479,7 @@ export function createRag(config: RagConfig): Rag {
     init,
     ingest,
     reindex,
+    updateAccess,
     async remove(docIds, { scope } = {}) {
       const ids = Array.isArray(docIds) ? docIds : [docIds];
       if (ids.length === 0) return;
@@ -466,6 +506,30 @@ export function createRag(config: RagConfig): Rag {
       await store.close?.();
     },
   };
+}
+
+const MAX_AUTHORIZE_CANDIDATES = 1000;
+
+/** Searches wider until `wanted` hits are authorized, the results run out, or the limit is reached. */
+async function searchAuthorized(
+  search: (limit: number) => Promise<SearchHit[]>,
+  wanted: number,
+  authorize: NonNullable<RagConfig['authorize']>,
+  access: Access | undefined,
+): Promise<SearchHit[]> {
+  const allowed = new Map<string, boolean>();
+  for (let limit = wanted * 4; ; limit *= 4) {
+    const hits = await search(limit);
+    const unknown = [...new Set(hits.map((h) => h.docId))].filter((id) => !allowed.has(id));
+    if (unknown.length) {
+      const ok = new Set(await authorize(unknown, access));
+      for (const id of unknown) allowed.set(id, ok.has(id));
+    }
+    const visible = hits.filter((h) => allowed.get(h.docId));
+    if (visible.length >= wanted || hits.length < limit || limit >= MAX_AUTHORIZE_CANDIDATES) {
+      return visible.slice(0, wanted);
+    }
+  }
 }
 
 function stripReserved(meta: Metadata): Metadata {

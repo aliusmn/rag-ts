@@ -5,6 +5,7 @@ import {
   type ChunkWithVector,
   type Filter,
   type IndexInfo,
+  type Metadata,
   type ScanOptions,
   type ScanPage,
   type SearchHit,
@@ -82,6 +83,12 @@ export class MemoryStore implements VectorStore {
       if (matchesFilter(row.metadata, filter)) out.push(toChunk(row));
     }
     return out;
+  }
+
+  async updateMetadata(filter: Filter, patch: Metadata): Promise<void> {
+    for (const row of this.rows.values()) {
+      if (matchesFilter(row.metadata, filter)) Object.assign(row.metadata, structuredClone(patch));
+    }
   }
 
   async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {

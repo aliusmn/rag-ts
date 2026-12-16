@@ -12,7 +12,9 @@ export type RagErrorCode =
   /** The configured store does not implement an optional method this feature needs. */
   | 'UNSUPPORTED'
   /** The document is outside the caller's `scope`. */
-  | 'FORBIDDEN';
+  | 'FORBIDDEN'
+  /** The document does not exist, or is outside the caller's `scope`. */
+  | 'NOT_FOUND';
 
 /** Errors the core raises on purpose. HTTP adapters map `INVALID_INPUT`/`NO_PARSER` to 4xx. */
 export class RagError extends Error {

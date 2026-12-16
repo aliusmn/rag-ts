@@ -7,10 +7,23 @@ export const metadataSchema = z.record(
   z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]),
 );
 
+const ids = z.array(z.string().min(1).max(256)).max(1000);
+/** Who may read a document. */
+export const aclSchema = z.union([
+  z.literal('public'),
+  z.object({ users: ids.optional(), groups: ids.optional() }).strict(),
+]);
+
+/** Clients may not filter on ACLs, as that would let them find out who else can read a document. */
+const filterKey = z
+  .string()
+  .min(1)
+  .refine((k) => k !== 'acl', 'Filtering on "acl" is not allowed');
+
 export const filterSchema = z
   .object({
-    must: z.record(z.string().min(1), z.union([scalar, z.array(z.union([z.string(), z.number()]))])).optional(),
-    mustNot: z.record(z.string().min(1), z.union([scalar, z.array(scalar)])).optional(),
+    must: z.record(filterKey, z.union([scalar, z.array(z.union([z.string(), z.number()]))])).optional(),
+    mustNot: z.record(filterKey, z.union([scalar, z.array(scalar)])).optional(),
   })
   .strict();
 
@@ -20,6 +33,7 @@ export const ingestDocumentSchema = z
     text: z.string(),
     format: z.enum(['text', 'markdown', 'html']).optional(),
     metadata: metadataSchema.optional(),
+    acl: aclSchema.optional(),
     force: z.boolean().optional(),
   })
   .strict();

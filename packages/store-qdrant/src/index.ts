@@ -29,7 +29,7 @@ export interface QdrantStoreOptions {
   distance?: 'Cosine' | 'Dot';
   /**
    * Metadata keys to index, e.g. `{ tenantId: 'keyword' }`. Index the keys you filter on:
-   * it speeds up large collections. `docId` is always indexed.
+   * it speeds up large collections. `docId` and `acl` are always indexed.
    */
   payloadIndexes?: Record<string, QdrantIndexType>;
   /** Store name reported by `/health`. Default "qdrant". */
@@ -62,7 +62,7 @@ export class QdrantStore implements VectorStore {
       new QdrantClient({ url: opts.url!, ...(opts.apiKey !== undefined ? { apiKey: opts.apiKey } : {}) });
     this.collection = opts.collection;
     this.distance = opts.distance ?? 'Cosine';
-    this.payloadIndexes = { docId: 'keyword', ...opts.payloadIndexes };
+    this.payloadIndexes = { docId: 'keyword', acl: 'keyword', ...opts.payloadIndexes };
   }
 
   async init({ dimension }: { dimension: number }): Promise<void> {
@@ -136,6 +136,12 @@ export class QdrantStore implements VectorStore {
     if (!qFilter || limit < 1) return [];
     const { points } = await this.client.scroll(this.collection, { filter: qFilter, limit, with_payload: true });
     return points.map((p) => toChunk(p.payload));
+  }
+
+  async updateMetadata(filter: Filter, patch: Metadata): Promise<void> {
+    const qFilter = toQdrantFilter(filter);
+    if (!qFilter) return;
+    await this.client.setPayload(this.collection, { payload: patch, key: 'metadata', filter: qFilter, wait: true });
   }
 
   async scan({ filter, limit, cursor }: ScanOptions): Promise<ScanPage> {

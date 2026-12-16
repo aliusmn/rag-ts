@@ -40,6 +40,15 @@ export interface SearchOptions {
   minScore?: number;
 }
 
+/** Who may read a document. An empty object means nobody. */
+export type Acl = 'public' | { users?: string[]; groups?: string[] };
+
+/** The person a search runs for. `{}` is an anonymous visitor, who only sees public documents. */
+export interface Access {
+  userId?: string;
+  groups?: string[];
+}
+
 /** What the stored vectors were made with. Vectors from different models cannot be compared. */
 export interface IndexInfo {
   dimension: number;
@@ -73,6 +82,8 @@ export interface VectorStore {
   deleteByFilter?(filter: Filter): Promise<void>;
   /** Used for change detection and (later) context expansion. */
   fetchByFilter?(filter: Filter, limit: number): Promise<Chunk[]>;
+  /** Merges `patch` into the metadata of matching chunks, leaving other keys and vectors alone. */
+  updateMetadata?(filter: Filter, patch: Metadata): Promise<void>;
   /** Pages through all matching chunks in a stable order. Used by `reindex()`. */
   scan?(opts: ScanOptions): Promise<ScanPage>;
   /** Returns what `setIndexInfo` stored; `undefined` if nothing was stored or the collection does not exist yet. */
@@ -152,6 +163,11 @@ export interface IngestDocument {
   docId: string;
   input: ParserInput;
   metadata?: Metadata;
+  /**
+   * Who may read the document; enforced when a search passes `access`. When omitted, a
+   * document that is already stored keeps its ACL.
+   */
+  acl?: Acl;
   /** Re-ingest even if the content hash did not change. */
   force?: boolean;
 }
@@ -191,6 +207,8 @@ export interface ReindexResult {
 }
 
 export interface RetrieveOptions {
+  /** Only return documents this person may read. Without it, ACLs are not checked. */
+  access?: Access;
   topK?: number;
   filter?: Filter;
   minScore?: number;
