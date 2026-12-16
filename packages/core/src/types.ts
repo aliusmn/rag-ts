@@ -189,6 +189,34 @@ export interface IngestResult {
   durationMs: number;
 }
 
+/** Work handed to your queue. Plain JSON, unless a document holds file bytes (`kind: 'file'`). */
+export interface IngestJob {
+  jobId: string;
+  documents: IngestDocument[];
+  scope?: Filter;
+}
+
+export interface JobStatus {
+  jobId: string;
+  /** `partial`: some documents failed. `failed`: all of them did. */
+  status: 'queued' | 'running' | 'completed' | 'partial' | 'failed';
+  documents: {
+    docId: string;
+    status: 'queued' | 'done' | 'skipped' | 'failed';
+    chunks?: number;
+    error?: { code: string; message: string };
+  }[];
+  createdAt: string;
+  updatedAt: string;
+  scope?: Filter;
+}
+
+/** Where job statuses are kept. `set` replaces the whole status. */
+export interface JobStore {
+  get(jobId: string): Promise<JobStatus | undefined>;
+  set(job: JobStatus): Promise<void>;
+}
+
 export interface ReindexOptions {
   /** Only re-embed matching chunks. Not allowed when the embedding model changed. */
   filter?: Filter;

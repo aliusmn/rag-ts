@@ -4,6 +4,7 @@ import { MarkdownChunker } from './chunkers/markdown.js';
 import { RecursiveChunker } from './chunkers/recursive.js';
 import { TableChunker } from './chunkers/table.js';
 import { RagError } from './errors.js';
+import { MemoryJobStore, queuedStatus, runIngestJob } from './jobs.js';
 import { textParser } from './parsers/builtin.js';
 import { assertFilter, matchesFilter, mergeFilters } from './filter.js';
 import type {
@@ -20,7 +21,10 @@ import type {
   Filter,
   IndexInfo,
   IngestDocument,
+  IngestJob,
   IngestResult,
+  JobStatus,
+  JobStore,
   Metadata,
   ParsedSection,
   Parser,
@@ -47,6 +51,15 @@ export interface IngestConfig {
   retries?: number;
   /** Delay before the first retry. Default 500 ms. */
   retryDelayMs?: number;
+  /**
+   * Puts a job on your own queue (BullMQ, Cloudflare Queues, ...). The worker passes it to
+   * `rag.runJob(job)`. Enables `rag.enqueue()`, and makes `POST /ingest` answer `202`.
+   */
+  enqueue?: (job: IngestJob) => unknown;
+  /** Default: in this process's memory. Use a shared store if jobs run in another process. */
+  jobStore?: JobStore;
+  /** Times `runJob()` tries a failed document again. Default 2. */
+  jobRetries?: number;
   /** Called after every document, including skipped ones. */
   onIngested?: (result: IngestResult) => void | Promise<void>;
 }
@@ -96,6 +109,17 @@ export interface Rag {
   init(): Promise<void>;
   ingest(doc: IngestDocument, opts?: WriteOptions): Promise<IngestResult>;
   ingest(docs: IngestDocument[], opts?: WriteOptions): Promise<IngestResult[]>;
+  /** Whether `ingest.enqueue` is configured. */
+  readonly canEnqueue: boolean;
+  /** Queues documents through `ingest.enqueue` and returns at once. */
+  enqueue(docs: IngestDocument | IngestDocument[], opts?: WriteOptions): Promise<{ jobId: string }>;
+  /**
+   * Runs a queued job in your worker. A failed document is retried and then recorded in the
+   * returned status; it does not stop the others or throw. Safe to run again.
+   */
+  runJob(job: IngestJob): Promise<JobStatus>;
+  /** Status of a job; `undefined` if unknown, or created under another `scope`. */
+  getJob(jobId: string, opts?: WriteOptions): Promise<JobStatus | undefined>;
   /**
    * Embeds stored chunks again from their text, without parsing or chunking. Needed after
    * changing the embedding model. Pause ingestion while it runs.
@@ -348,17 +372,57 @@ export function createRag(config: RagConfig): Rag {
   ): Promise<IngestResult | IngestResult[]> {
     await init();
     if (!Array.isArray(docs)) return ingestOne(await applyScope(docs, scope));
-    const ids = new Set<string>();
-    for (const d of docs) {
-      if (ids.has(d.docId)) throw new RagError('INVALID_INPUT', `Duplicate docId "${d.docId}" in one ingest call`);
-      ids.add(d.docId);
-    }
+    assertUniqueIds(docs);
     // Check everything first, so a forbidden document does not leave the batch half written.
     const scoped: IngestDocument[] = [];
     for (const d of docs) scoped.push(await applyScope(d, scope));
     const results: IngestResult[] = [];
     for (const d of scoped) results.push(await ingestOne(d));
     return results;
+  }
+
+  const jobStore = config.ingest?.jobStore ?? new MemoryJobStore();
+
+  async function enqueue(
+    docs: IngestDocument | IngestDocument[],
+    { scope }: WriteOptions = {},
+  ): Promise<{ jobId: string }> {
+    if (!config.ingest?.enqueue) {
+      throw new RagError('UNSUPPORTED', 'enqueue() needs `ingest.enqueue` in createRag()');
+    }
+    const documents = Array.isArray(docs) ? docs : [docs];
+    assertUniqueIds(documents);
+    if (scope) {
+      // Report forbidden documents to the caller now. The worker checks again when it runs.
+      await init();
+      for (const d of documents) await applyScope(d, scope);
+    }
+    const job: IngestJob = { jobId: crypto.randomUUID(), documents, ...(scope ? { scope } : {}) };
+    const status = queuedStatus(job);
+    // Saved first: the worker may start before `enqueue` returns.
+    await jobStore.set(status);
+    try {
+      await config.ingest.enqueue(job);
+    } catch (err) {
+      await jobStore.set({ ...status, status: 'failed', updatedAt: new Date().toISOString() });
+      throw err;
+    }
+    return { jobId: job.jobId };
+  }
+
+  const runJob = (job: IngestJob): Promise<JobStatus> =>
+    runIngestJob(job, {
+      jobStore,
+      ingest: (doc, opts) => ingest(doc, opts),
+      retries: config.ingest?.jobRetries ?? 2,
+      retryDelayMs: ingestCfg.retryDelayMs,
+    });
+
+  async function getJob(jobId: string, { scope }: WriteOptions = {}): Promise<JobStatus | undefined> {
+    const job = await jobStore.get(jobId);
+    const restricted = Object.keys({ ...scope?.must, ...scope?.mustNot }).length > 0;
+    if (job && restricted && stableStringify(job.scope) !== stableStringify(scope)) return undefined;
+    return job;
   }
 
   async function reindex({ filter, from, onProgress }: ReindexOptions = {}): Promise<ReindexResult> {
@@ -478,6 +542,10 @@ export function createRag(config: RagConfig): Rag {
     embedder,
     init,
     ingest,
+    canEnqueue: !!config.ingest?.enqueue,
+    enqueue,
+    runJob,
+    getJob,
     reindex,
     updateAccess,
     async remove(docIds, { scope } = {}) {
@@ -506,6 +574,14 @@ export function createRag(config: RagConfig): Rag {
       await store.close?.();
     },
   };
+}
+
+function assertUniqueIds(docs: IngestDocument[]): void {
+  const ids = new Set<string>();
+  for (const d of docs) {
+    if (ids.has(d.docId)) throw new RagError('INVALID_INPUT', `Duplicate docId "${d.docId}" in one ingest call`);
+    ids.add(d.docId);
+  }
 }
 
 const MAX_AUTHORIZE_CANDIDATES = 1000;

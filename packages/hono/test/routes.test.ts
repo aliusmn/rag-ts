@@ -1,4 +1,4 @@
-import { createRag, type Embedder, type Rag } from '@aliusmn/rag-core';
+import { createRag, type Embedder, type IngestJob, type Rag } from '@aliusmn/rag-core';
 import { MemoryStore } from '@aliusmn/rag-store-memory';
 import { MockLanguageModelV4, convertArrayToReadableStream } from 'ai/test';
 import { Hono } from 'hono';
@@ -428,6 +428,62 @@ describe('resolveAccess (document ACL)', () => {
     const a = new Hono().route('/rag', ragRoutes(rag, { resolveFilter: () => ({ must: { tenantId: 'other' } }) }));
     expect((await a.request('/rag/documents/bob/access', { ...json('public'), method: 'PUT' })).status).toBe(404);
     expect(await visible({})).toEqual(['open']);
+  });
+});
+
+describe('async ingest', () => {
+  const setup = (opts: Parameters<typeof ragRoutes>[1] = {}) => {
+    const jobs: IngestJob[] = [];
+    const queued = createRag({
+      store,
+      embedder: embedder(),
+      ingest: { enqueue: (job) => jobs.push(job), jobRetries: 0, retries: 0 },
+    });
+    return { jobs, queued, a: new Hono().route('/rag', ragRoutes(queued, opts)) };
+  };
+
+  it('answers 202 and reports progress under GET /ingest/:jobId', async () => {
+    const { jobs, queued, a } = setup();
+    const res = await a.request('/rag/ingest', json({ docId: 'a', text: 'hello' }));
+    expect(res.status).toBe(202);
+    const { jobId } = await res.json();
+    expect(store.size).toBe(0);
+    const status = async () => (await a.request(`/rag/ingest/${jobId}`)).json();
+    expect(await status()).toMatchObject({ jobId, status: 'queued', documents: [{ docId: 'a', status: 'queued' }] });
+    await queued.runJob(structuredClone(jobs[0]!));
+    expect(await status()).toMatchObject({ status: 'completed', documents: [{ status: 'done', chunks: 1 }] });
+    expect((await a.request('/rag/ingest/unknown')).status).toBe(404);
+  });
+
+  it('hides internal error details', async () => {
+    const { jobs, queued, a } = setup();
+    store.upsert = async () => {
+      throw new Error('secret connection string');
+    };
+    const { jobId } = await (await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }))).json();
+    await queued.runJob(jobs[0]!);
+    const text = await (await a.request(`/rag/ingest/${jobId}`)).text();
+    expect(JSON.parse(text)).toMatchObject({ status: 'failed' });
+    expect(text).not.toContain('secret');
+  });
+
+  it("does not show another tenant's jobs", async () => {
+    const { jobs, queued, a } = setup({ resolveFilter: (c) => ({ must: { tenantId: c.req.header('x-tenant')! } }) });
+    const { jobId } = await (
+      await a.request('/rag/ingest', json({ docId: 'a', text: 'x' }, { 'x-tenant': 't1' }))
+    ).json();
+    const get = (t: string) => a.request(`/rag/ingest/${jobId}`, { headers: { 'x-tenant': t } });
+    expect((await get('t2')).status).toBe(404);
+    const own = await get('t1');
+    expect(own.status).toBe(200);
+    expect(await own.json()).not.toHaveProperty('scope');
+    await queued.runJob(jobs[0]!);
+    expect((await store.fetchByFilter({}, 1))[0]!.metadata.tenantId).toBe('t1');
+  });
+
+  it('protects the status route like ingest', async () => {
+    const { a } = setup({ auth: bearerAuth({ token: 's3cret' }), authFor: ['ingest'] });
+    expect((await a.request('/rag/ingest/x')).status).toBe(401);
   });
 });
 

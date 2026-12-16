@@ -68,7 +68,7 @@ const DEFAULT_MAX_QUERY = 64 * 1024;
  *
  *   app.route('/rag', ragRoutes(rag, { auth: bearerAuth({ token }), authFor: ['ingest', 'delete'] }))
  *
- * POST /ingest · DELETE /documents/:docId · PUT /documents/:docId/access · POST /search · POST /ask (SSE) · GET /health
+ * POST /ingest · GET /ingest/:jobId · DELETE /documents/:docId · PUT /documents/:docId/access · POST /search · POST /ask (SSE) · GET /health
  */
 export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
   const app = new Hono();
@@ -106,17 +106,32 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
       const body = await parseJson(c, ingestBodySchema);
       if (body instanceof Response) return body;
       const docs = 'documents' in body ? body.documents : [body];
-      const results = await rag.ingest(
-        docs.map((d): IngestDocument => ({
-          docId: d.docId,
-          input: { kind: 'text' as const, text: d.text, ...(d.format ? { format: d.format } : {}) },
-          ...(d.metadata ? { metadata: d.metadata } : {}),
-          ...(d.acl ? { acl: toAcl(d.acl) } : {}),
-          ...(d.force ? { force: true } : {}),
-        })),
-        await scopeOf(c),
-      );
+      const documents = docs.map((d): IngestDocument => ({
+        docId: d.docId,
+        input: { kind: 'text' as const, text: d.text, ...(d.format ? { format: d.format } : {}) },
+        ...(d.metadata ? { metadata: d.metadata } : {}),
+        ...(d.acl ? { acl: toAcl(d.acl) } : {}),
+        ...(d.force ? { force: true } : {}),
+      }));
+      const scope = await scopeOf(c);
+      if (rag.canEnqueue) return c.json(await rag.enqueue(documents, scope), 202);
+      const results = await rag.ingest(documents, scope);
       return c.json({ results });
+    });
+  }
+
+  if (enabled('ingest') && rag.canEnqueue) {
+    app.get('/ingest/:jobId', guard('ingest'), async (c) => {
+      const job = await rag.getJob(c.req.param('jobId'), await scopeOf(c));
+      if (!job) return errorJson(c, 404, 'NOT_FOUND', 'Job not found');
+      const { scope: _scope, ...status } = job;
+      return c.json({
+        ...status,
+        documents: status.documents.map((d) =>
+          // Internal errors can hold connection strings and the like; keep them on the server.
+          d.error?.code === 'INTERNAL_ERROR' ? { ...d, error: { ...d.error, message: 'Ingest failed' } } : d,
+        ),
+      });
     });
   }
 

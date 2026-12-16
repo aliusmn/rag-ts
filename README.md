@@ -80,7 +80,7 @@ For Hono there is a ready-made integration; see [Hono integration](#hono-integra
 | `authorize`     | none          | Asks your own permission system which documents may be read, see [Access control](#access-control)                                                                                        |
 | `reranker`      | none          | Reorders results; `topK * 4` candidates are fetched first (`retrieval.rerankCandidates`)                                                                                                  |
 | `retrieval`     | `{ topK: 5 }` | Defaults for `topK`, `minScore`, `rerankCandidates`                                                                                                                                       |
-| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook                                                                                               |
+| `ingest`        | see below     | `batchSize` (64), `concurrency` (2), `retries` (3), `retryDelayMs` (500), `onIngested` hook, and [background ingest](#background-ingest)                                                  |
 | `prompt`        | built-in      | `({ question, context, hits }) => string`                                                                                                                                                 |
 | `system`        | built-in      | System prompt for `answer()`; `null` sends none                                                                                                                                           |
 | `formatContext` | built-in      | Turns hits into the numbered context string (`[1] title\ntext`)                                                                                                                           |
@@ -122,6 +122,38 @@ One `rag.ingest()` call runs every step and is safe to repeat for the same docum
 7. **Report**: returns `{ docId, chunks, skipped, durationMs }` and calls `onIngested`.
 
 Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkIndex`, `contentHash`, `ingestedAt` and `source`, plus `acl` if it has one; user metadata cannot override these reserved keys.
+
+### Background ingest
+
+For large documents, hand the work to a queue instead of waiting for it. rag-ts does not include a queue; give it a function that adds a job to yours:
+
+```ts
+const rag = createRag({
+  store,
+  embedder,
+  ingest: {
+    enqueue: (job) => queue.add('rag-ingest', job), // BullMQ, Cloudflare Queues, ...
+    jobStore, // where statuses are kept, see below
+    jobRetries: 2, // per document
+  },
+});
+
+const { jobId } = await rag.enqueue([{ docId: 'manual', input: { kind: 'text', text: '...' } }]);
+await rag.getJob(jobId); // → { status, documents: [{ docId, status, chunks?, error? }], ... }
+
+// In the worker, which creates `rag` with the same configuration:
+new Worker('rag-ingest', (job) => rag.runJob(job.data));
+```
+
+- `runJob` continues when a document fails and records the error. The job ends as `completed`, `partial` (some documents failed) or `failed` (all did). It does not throw for failed documents, so your queue will not retry them; check the returned `status` if you want that. Running a job twice is safe, because unchanged documents are skipped.
+- Job statuses are kept in memory by default, which only works if jobs run in the same process. With a separate worker, pass a `jobStore` both can reach. It needs two methods:
+
+```ts
+const jobStore: JobStore = {
+  get: async (id) => JSON.parse((await redis.get(`rag-job:${id}`)) ?? 'null') ?? undefined,
+  set: async (job) => void (await redis.set(`rag-job:${job.jobId}`, JSON.stringify(job), 'EX', 86_400)),
+};
+```
 
 ### Access control
 
@@ -310,14 +342,17 @@ curl -N -X POST localhost:3000/rag/ask -H 'content-type: application/json' \
 
 ### Routes from `ragRoutes(rag, options)`
 
-| Method   | Path                       | Body                                                                                    | Response                                 |
-| -------- | -------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `POST`   | `/ingest`                  | `{ docId, text, format?, metadata?, acl?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }`                        |
-| `DELETE` | `/documents/:docId`        | –                                                                                       | `204`                                    |
-| `PUT`    | `/documents/:docId/access` | `"public"` or `{ users?, groups? }`                                                     | `204`, or `404`                          |
-| `POST`   | `/search`                  | `{ query, topK?, minScore?, filter? }` (topK ≤ 50)                                      | `200 { hits }`                           |
-| `POST`   | `/ask`                     | `{ question, topK?, minScore?, filter?, stream? }`                                      | SSE stream, or JSON with `stream: false` |
-| `GET`    | `/health`                  | –                                                                                       | `200 { ok, store }` or `503`             |
+| Method   | Path                       | Body                                                                                    | Response                                               |
+| -------- | -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `POST`   | `/ingest`                  | `{ docId, text, format?, metadata?, acl?, force? }` or `{ documents: [...] }` (max 100) | `200 { results }`                                      |
+| `GET`    | `/ingest/:jobId`           | –                                                                                       | `200` job status, or `404`. Only with `ingest.enqueue` |
+| `DELETE` | `/documents/:docId`        | –                                                                                       | `204`                                                  |
+| `PUT`    | `/documents/:docId/access` | `"public"` or `{ users?, groups? }`                                                     | `204`, or `404`                                        |
+| `POST`   | `/search`                  | `{ query, topK?, minScore?, filter? }` (topK ≤ 50)                                      | `200 { hits }`                                         |
+| `POST`   | `/ask`                     | `{ question, topK?, minScore?, filter?, stream? }`                                      | SSE stream, or JSON with `stream: false`               |
+| `GET`    | `/health`                  | –                                                                                       | `200 { ok, store }` or `503`                           |
+
+When `createRag` has an [`ingest.enqueue`](#background-ingest) function, `POST /ingest` queues the documents and answers `202 { jobId }`.
 
 `/ask` streams Server-Sent Events: one `sources` event (the hits, JSON), then `delta` events (JSON-encoded text pieces), then `done` (`{ text }`). If the model fails mid-answer the stream ends with an `error` event instead of `done`. With `stream: false` the response is `{ answer, sources }`.
 
