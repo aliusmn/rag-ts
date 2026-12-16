@@ -14,6 +14,7 @@ export {
 export { aiSdkEmbedder, type AiSdkEmbedderOptions } from './embedder.js';
 export { RecursiveChunker, DEFAULT_SEPARATORS, type RecursiveChunkerOptions } from './chunkers/recursive.js';
 export { MarkdownChunker, type MarkdownChunkerOptions } from './chunkers/markdown.js';
+export { SemanticChunker, type SemanticChunkerOptions } from './chunkers/semantic.js';
 export { TableChunker, type TableChunkerOptions } from './chunkers/table.js';
 export { tableFromRecords } from './util/table.js';
 export { approxTokenLength, type LengthFunction } from './chunkers/length.js';

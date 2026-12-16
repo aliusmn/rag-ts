@@ -152,7 +152,17 @@ Keys are ANDed; a missing key never matches `must`; an empty array matches nothi
 new RecursiveChunker({ size: 800, overlap: 100, lengthFunction, separators });
 new MarkdownChunker({ size: 800, overlap: 100, breadcrumb: true, maxHeadingDepth: 6 });
 new TableChunker({ mode: 'row-group', size: 800, maxRows, metadataColumns });
+new SemanticChunker({ embedder, size: 800, minSize: 100, breakpointPercentile: 95, bufferSize: 1, locale: 'id' });
 ```
+
+| Chunker            | Splits at                                           | Use it for                                      |
+| ------------------ | --------------------------------------------------- | ----------------------------------------------- |
+| `RecursiveChunker` | Paragraphs, then lines, sentences and words         | Plain text (automatic)                          |
+| `MarkdownChunker`  | Headings                                            | Markdown and HTML (automatic)                   |
+| `TableChunker`     | Rows, see [Tables](#tables-and-spreadsheets)        | Spreadsheets and other tables (automatic)       |
+| `SemanticChunker`  | Changes of topic, found by embedding every sentence | Long text without headings, such as transcripts |
+
+`SemanticChunker` is never chosen automatically because it costs extra: with the default `bufferSize: 1`, ingest embeds about three times the document's tokens just to find the split points. A lower `breakpointPercentile` gives more, smaller chunks.
 
 To use different chunkers for different documents, pass a function. It receives each parsed section, whose `metadata` includes the document's own metadata; return `undefined` for the automatic choice:
 
@@ -160,7 +170,7 @@ To use different chunkers for different documents, pass a function. It receives 
 createRag({
   store,
   embedder,
-  chunker: (section) => (section.metadata.type === 'faq' ? new RecursiveChunker({ size: 300, overlap: 0 }) : undefined),
+  chunker: (section) => (section.metadata.type === 'transcript' ? new SemanticChunker({ embedder }) : undefined),
 });
 ```
 
