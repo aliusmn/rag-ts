@@ -4,6 +4,7 @@ import { RecursiveChunker } from './chunkers/recursive.js';
 import { TableChunker } from './chunkers/table.js';
 import { RagError } from './errors.js';
 import { textParser } from './parsers/builtin.js';
+import { matchesFilter, mergeFilters } from './filter.js';
 import type {
   AnswerOptions,
   AnswerResult,
@@ -13,6 +14,7 @@ import type {
   Chunker,
   ChunkerSelector,
   Embedder,
+  Filter,
   IndexInfo,
   IngestDocument,
   IngestResult,
@@ -26,6 +28,7 @@ import type {
   RetrieveOptions,
   SearchHit,
   VectorStore,
+  WriteOptions,
 } from './types.js';
 import { chunkArray, mapWithConcurrency, withRetry } from './util/async.js';
 import { sha256Hex, stableStringify } from './util/hash.js';
@@ -83,15 +86,15 @@ export interface Rag {
   readonly embedder: Embedder;
   /** Creates the collection/table. Idempotent; other methods call it lazily if needed. */
   init(): Promise<void>;
-  ingest(doc: IngestDocument): Promise<IngestResult>;
-  ingest(docs: IngestDocument[]): Promise<IngestResult[]>;
+  ingest(doc: IngestDocument, opts?: WriteOptions): Promise<IngestResult>;
+  ingest(docs: IngestDocument[], opts?: WriteOptions): Promise<IngestResult[]>;
   /**
    * Embeds stored chunks again from their text, without parsing or chunking. Needed after
    * changing the embedding model. Pause ingestion while it runs.
    */
   reindex(opts?: ReindexOptions): Promise<ReindexResult>;
   /** Deletes documents and all their chunks. */
-  remove(docIds: string | string[]): Promise<void>;
+  remove(docIds: string | string[], opts?: WriteOptions): Promise<void>;
   /** Retrieval only, no LLM. */
   retrieve(query: string, opts?: RetrieveOptions): Promise<SearchHit[]>;
   /** Retrieval + streamed LLM answer. */
@@ -297,18 +300,42 @@ export function createRag(config: RagConfig): Rag {
     return result;
   }
 
-  async function ingest(doc: IngestDocument): Promise<IngestResult>;
-  async function ingest(docs: IngestDocument[]): Promise<IngestResult[]>;
-  async function ingest(docs: IngestDocument | IngestDocument[]): Promise<IngestResult | IngestResult[]> {
+  /** Puts a document inside `scope`, or throws if it cannot be. */
+  async function applyScope(doc: IngestDocument, scope: Filter | undefined): Promise<IngestDocument> {
+    if (!scope) return doc;
+    if (!store.fetchByFilter) {
+      throw new RagError('UNSUPPORTED', `Store "${store.name}" does not support ingest with a scope`);
+    }
+    const metadata: Metadata = { ...doc.metadata };
+    for (const [key, value] of Object.entries(scope.must ?? {})) if (!Array.isArray(value)) metadata[key] = value;
+    const [existing] = await store.fetchByFilter({ must: { docId: doc.docId } }, 1);
+    if (
+      !matchesFilter({ ...metadata, docId: doc.docId }, scope) ||
+      (existing && !matchesFilter(existing.metadata, scope))
+    ) {
+      throw new RagError('FORBIDDEN', `Not allowed to write document "${doc.docId}"`);
+    }
+    return { ...doc, metadata };
+  }
+
+  async function ingest(doc: IngestDocument, opts?: WriteOptions): Promise<IngestResult>;
+  async function ingest(docs: IngestDocument[], opts?: WriteOptions): Promise<IngestResult[]>;
+  async function ingest(
+    docs: IngestDocument | IngestDocument[],
+    { scope }: WriteOptions = {},
+  ): Promise<IngestResult | IngestResult[]> {
     await init();
-    if (!Array.isArray(docs)) return ingestOne(docs);
+    if (!Array.isArray(docs)) return ingestOne(await applyScope(docs, scope));
     const ids = new Set<string>();
     for (const d of docs) {
       if (ids.has(d.docId)) throw new RagError('INVALID_INPUT', `Duplicate docId "${d.docId}" in one ingest call`);
       ids.add(d.docId);
     }
+    // Check everything first, so a forbidden document does not leave the batch half written.
+    const scoped: IngestDocument[] = [];
+    for (const d of docs) scoped.push(await applyScope(d, scope));
     const results: IngestResult[] = [];
-    for (const d of docs) results.push(await ingestOne(d));
+    for (const d of scoped) results.push(await ingestOne(d));
     return results;
   }
 
@@ -410,11 +437,15 @@ export function createRag(config: RagConfig): Rag {
     init,
     ingest,
     reindex,
-    async remove(docIds) {
+    async remove(docIds, { scope } = {}) {
       const ids = Array.isArray(docIds) ? docIds : [docIds];
       if (ids.length === 0) return;
       await init();
-      await store.deleteByDocId(ids);
+      if (!scope) return store.deleteByDocId(ids);
+      if (!store.deleteByFilter) {
+        throw new RagError('UNSUPPORTED', `Store "${store.name}" does not support remove with a scope`);
+      }
+      await store.deleteByFilter(mergeFilters({ must: { docId: ids } }, scope)!);
     },
     retrieve,
     answer,

@@ -156,6 +156,16 @@ export interface IngestDocument {
   force?: boolean;
 }
 
+export interface WriteOptions {
+  /**
+   * Restricts the call to documents matching this filter, e.g. `{ must: { tenantId: 't1' } }`.
+   * Ingest writes the filter's single `must` values into the metadata and fails with `FORBIDDEN`
+   * if the document, or a stored one with the same docId, falls outside the scope. Deletes skip
+   * documents outside it.
+   */
+  scope?: Filter;
+}
+
 export interface IngestResult {
   docId: string;
   chunks: number;

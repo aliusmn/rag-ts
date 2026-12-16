@@ -10,7 +10,9 @@ export type RagErrorCode =
   /** The stored vectors were made with another embedding model. Run `reindex()`. */
   | 'EMBEDDING_MISMATCH'
   /** The configured store does not implement an optional method this feature needs. */
-  | 'UNSUPPORTED';
+  | 'UNSUPPORTED'
+  /** The document is outside the caller's `scope`. */
+  | 'FORBIDDEN';
 
 /** Errors the core raises on purpose. HTTP adapters map `INVALID_INPUT`/`NO_PARSER` to 4xx. */
 export class RagError extends Error {

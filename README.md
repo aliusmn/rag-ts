@@ -234,7 +234,7 @@ await rag.retrieve('Budi', { filter: { must: { city: 'Jakarta' } } });
 
 ### Errors
 
-The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL`, `ADAPTER_ERROR`, `EMBEDDING_MISMATCH` or `UNSUPPORTED` (the store lacks an optional method the call needs).
+The core throws `RagError` with a `code`: `INVALID_INPUT`, `NO_PARSER`, `NO_MODEL`, `ADAPTER_ERROR`, `EMBEDDING_MISMATCH`, `FORBIDDEN` or `UNSUPPORTED` (the store lacks an optional method the call needs).
 
 ## Hono integration (`@aliusmn/hono-rag`)
 
@@ -289,10 +289,28 @@ ragRoutes(rag, {
   routes: { delete: false }, // turn routes off (all on by default)
   auth: bearerAuth({ token }), // any Hono middleware
   authFor: ['ingest', 'delete'], // default when auth is set: everything except health
+  resolveFilter: (c) => ({ must: { tenantId: c.get('user').tenantId } }), // see Multi-tenant apps
   maxUploadBytes: 20 * 1024 * 1024, // body limit for /ingest (default 20 MiB)
   maxQueryBytes: 64 * 1024, // body limit for /search and /ask (default 64 KiB)
 });
 ```
+
+### Multi-tenant apps
+
+`resolveFilter` confines every request to what the authenticated user may see. Set the user in your own middleware, then derive the filter from it, never from the request body:
+
+```ts
+app.use('/rag/*', requireUser); // your middleware: calls c.set('user', ...)
+app.route('/rag', ragRoutes(rag, { resolveFilter: (c) => ({ must: { tenantId: c.get('user').tenantId } }) }));
+```
+
+- **Search and ask**: combined with the client's `filter`, which can only narrow the result.
+- **Ingest**: single `must` values are written into the document's metadata, replacing what the client sent. Using a `docId` that belongs to another tenant returns `403 FORBIDDEN`.
+- **Delete**: another tenant's document is left alone and the response is `204`, the same as for a document that does not exist.
+
+Return `{}` for users without restrictions, such as administrators. Returning nothing is an error.
+
+Without Hono, pass the same filter yourself: `rag.retrieve(query, { filter })`, `rag.ingest(docs, { scope: filter })` and `rag.remove(docId, { scope: filter })`.
 
 ### Error responses
 
@@ -312,9 +330,10 @@ All errors share one shape:
 | ------ | ----------------------------------------------------------------- |
 | 400    | `VALIDATION_ERROR`, `INVALID_JSON`, `INVALID_INPUT`               |
 | 401    | from your `auth` middleware                                       |
+| 403    | `FORBIDDEN`                                                       |
 | 413    | `PAYLOAD_TOO_LARGE`                                               |
 | 415    | `NO_PARSER`                                                       |
-| 501    | `NO_MODEL`                                                        |
+| 501    | `NO_MODEL`, `UNSUPPORTED`                                         |
 | 500    | `INTERNAL_ERROR` (details are logged server-side, never returned) |
 
 ### Middleware for your own routes

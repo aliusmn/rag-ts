@@ -308,6 +308,63 @@ describe('options', () => {
   });
 });
 
+describe('resolveFilter (multi-tenant)', () => {
+  let tenants: Hono;
+  const as = (tenant: string) => ({ 'x-tenant': tenant });
+  beforeEach(() => {
+    tenants = new Hono().route(
+      '/rag',
+      ragRoutes(rag, { resolveFilter: (c) => ({ must: { tenantId: c.req.header('x-tenant')! } }) }),
+    );
+  });
+  const search = async (tenant: string, filter?: object) => {
+    const res = await tenants.request('/rag/search', json({ query: 'leave days', filter }, as(tenant)));
+    return (await res.json()).hits.map((h: { docId: string }) => h.docId);
+  };
+
+  it('tags ingested documents and keeps tenants apart, whatever the client sends', async () => {
+    const body = { docId: 'a', text: 'Annual leave is twelve days.', metadata: { tenantId: 't2' } };
+    expect((await tenants.request('/rag/ingest', json(body, as('t1')))).status).toBe(200);
+    expect(await search('t1')).toEqual(['a']);
+    expect(await search('t2')).toEqual([]);
+    expect(await search('t2', { must: { tenantId: 't1' } })).toEqual([]);
+    expect(await search('t2', { must: { tenantId: ['t1', 't2'] } })).toEqual([]);
+
+    const ask = await tenants.request('/rag/ask', json({ question: 'leave days?', stream: false }, as('t2')));
+    expect((await ask.json()).sources).toEqual([]);
+  });
+
+  it("does not let a tenant overwrite or delete another tenant's document", async () => {
+    await tenants.request('/rag/ingest', json({ docId: 'a', text: 'original' }, as('t1')));
+    const res = await tenants.request(
+      '/rag/ingest',
+      json(
+        {
+          documents: [
+            { docId: 'b', text: 'mine' },
+            { docId: 'a', text: 'hijacked' },
+          ],
+        },
+        as('t2'),
+      ),
+    );
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe('FORBIDDEN');
+    // Same answer as for a missing document, and nothing was written or deleted.
+    expect((await tenants.request('/rag/documents/a', { method: 'DELETE', headers: as('t2') })).status).toBe(204);
+    expect((await store.fetchByFilter({}, 10)).map((c) => c.text)).toEqual(['original']);
+    await tenants.request('/rag/documents/a', { method: 'DELETE', headers: as('t1') });
+    expect(store.size).toBe(0);
+  });
+
+  it('fails closed when the resolver returns nothing', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const a = new Hono().route('/rag', ragRoutes(rag, { resolveFilter: () => undefined as never }));
+    expect((await a.request('/rag/search', json({ query: 'x' }))).status).toBe(500);
+    spy.mockRestore();
+  });
+});
+
 describe('ragMiddleware', () => {
   it('exposes the instance as c.var.rag for custom routes', async () => {
     await rag.ingest({ docId: 'leave', input: { kind: 'text', text: 'Annual leave is twelve days.' } });

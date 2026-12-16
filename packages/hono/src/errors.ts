@@ -37,7 +37,9 @@ export function validationError(c: Context, error: z.ZodError) {
 const RAG_STATUS: Record<string, ContentfulStatusCode> = {
   INVALID_INPUT: 400,
   NO_PARSER: 415,
+  FORBIDDEN: 403,
   NO_MODEL: 501,
+  UNSUPPORTED: 501,
 };
 
 /** `app.onError` handler: maps known errors to status codes and hides internals. */

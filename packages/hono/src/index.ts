@@ -1,4 +1,4 @@
-import type { Filter, Rag, SearchHit } from '@aliusmn/rag-core';
+import { mergeFilters, type Filter, type Rag, type SearchHit } from '@aliusmn/rag-core';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
@@ -33,6 +33,12 @@ export interface RagRoutesOptions {
    * Routes that require `auth`. Default when `auth` is set: every route except `health`.
    */
   authFor?: RagRouteName[];
+  /**
+   * Filter every request is confined to, derived from the authenticated user, e.g.
+   * `(c) => ({ must: { tenantId: c.get('user').tenantId } })`. Runs for search, ask, ingest and
+   * delete, and is combined with the client's own filter, which can only narrow it.
+   */
+  resolveFilter?: (c: Context) => Filter | Promise<Filter>;
   /** Max request body for ingest, in bytes. Default 20 MiB. */
   maxUploadBytes?: number;
   /** Max request body for search/ask, in bytes. Default 64 KiB. */
@@ -63,6 +69,14 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
   const uploadLimit = bodyLimit({ maxSize: opts.maxUploadBytes ?? DEFAULT_MAX_UPLOAD, onError: tooLarge });
   const queryLimit = bodyLimit({ maxSize: opts.maxQueryBytes ?? DEFAULT_MAX_QUERY, onError: tooLarge });
 
+  const scopeOf = async (c: Context): Promise<{ scope?: Filter }> => {
+    if (!opts.resolveFilter) return {};
+    const scope = (await opts.resolveFilter(c)) as Filter | null | undefined;
+    // No filter would mean no restriction, so a resolver that found no user must not slip through.
+    if (!scope) throw new Error('resolveFilter returned nothing; return {} to allow everything');
+    return { scope };
+  };
+
   if (enabled('ingest')) {
     app.post('/ingest', guard('ingest'), uploadLimit, async (c) => {
       const body = await parseJson(c, ingestBodySchema);
@@ -75,6 +89,7 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
           ...(d.metadata ? { metadata: d.metadata } : {}),
           ...(d.force ? { force: true } : {}),
         })),
+        await scopeOf(c),
       );
       return c.json({ results });
     });
@@ -84,7 +99,7 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     app.delete('/documents/:docId', guard('delete'), async (c) => {
       const docId = c.req.param('docId');
       if (!docId) return errorJson(c, 400, 'VALIDATION_ERROR', 'docId is required');
-      await rag.remove(docId);
+      await rag.remove(docId, await scopeOf(c));
       return c.body(null, 204);
     });
   }
@@ -93,7 +108,7 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     app.post('/search', guard('search'), queryLimit, async (c) => {
       const body = await parseJson(c, searchBodySchema);
       if (body instanceof Response) return body;
-      const hits = await rag.retrieve(body.query, retrieveOpts(body));
+      const hits = await rag.retrieve(body.query, retrieveOpts(body, await scopeOf(c)));
       return c.json({ hits: hits.map(serializeHit) });
     });
   }
@@ -102,7 +117,10 @@ export function ragRoutes(rag: Rag, opts: RagRoutesOptions = {}): Hono {
     app.post('/ask', guard('ask'), queryLimit, async (c) => {
       const body = await parseJson(c, askBodySchema);
       if (body instanceof Response) return body;
-      const result = await rag.answer(body.question, { ...retrieveOpts(body), abortSignal: c.req.raw.signal });
+      const result = await rag.answer(body.question, {
+        ...retrieveOpts(body, await scopeOf(c)),
+        abortSignal: c.req.raw.signal,
+      });
       const sources = result.sources.map(serializeHit);
 
       if (body.stream === false) {
@@ -151,11 +169,15 @@ async function parseJson<S extends z.ZodType>(c: Context, schema: S): Promise<z.
   return parsed.success ? parsed.data : validationError(c, parsed.error);
 }
 
-function retrieveOpts(body: { topK?: number | undefined; minScore?: number | undefined; filter?: Filter | undefined }) {
+function retrieveOpts(
+  body: { topK?: number | undefined; minScore?: number | undefined; filter?: Filter | undefined },
+  { scope }: { scope?: Filter },
+) {
+  const filter = mergeFilters(scope, body.filter);
   return {
     ...(body.topK !== undefined ? { topK: body.topK } : {}),
     ...(body.minScore !== undefined ? { minScore: body.minScore } : {}),
-    ...(body.filter ? { filter: body.filter } : {}),
+    ...(filter ? { filter } : {}),
   };
 }
 
