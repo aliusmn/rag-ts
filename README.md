@@ -144,7 +144,7 @@ Every chunk gets the id `${docId}::${index}` and the metadata `docId`, `chunkInd
 } // excludes; chunks without the key pass
 ```
 
-Keys are ANDed; a missing key never matches `must`; an empty array matches nothing.
+Keys are ANDed; a missing key never matches `must`; an empty `must` array matches nothing. `mustNot` also accepts an array, which excludes any of its values. `mergeFilters(a, b)` combines filters so that both apply.
 
 ### Chunkers
 

@@ -21,10 +21,11 @@ export interface Chunk {
  * - `must[key] = scalar`   → metadata[key] equals it (or, if metadata[key] is an array, contains it)
  * - `must[key] = array`    → metadata[key] matches ANY of the values (same rule as above)
  * - `mustNot[key] = scalar`→ metadata[key] does not equal / contain it (missing keys pass)
+ * - `mustNot[key] = array` → metadata[key] matches NONE of the values (an empty array excludes nothing)
  */
 export interface Filter {
   must?: Record<string, string | number | boolean | Array<string | number>>;
-  mustNot?: Record<string, string | number | boolean>;
+  mustNot?: Record<string, string | number | boolean | Array<string | number | boolean>>;
 }
 
 export interface SearchHit extends Chunk {

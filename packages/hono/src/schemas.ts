@@ -10,7 +10,7 @@ export const metadataSchema = z.record(
 export const filterSchema = z
   .object({
     must: z.record(z.string().min(1), z.union([scalar, z.array(z.union([z.string(), z.number()]))])).optional(),
-    mustNot: z.record(z.string().min(1), scalar).optional(),
+    mustNot: z.record(z.string().min(1), z.union([scalar, z.array(scalar)])).optional(),
   })
   .strict();
 

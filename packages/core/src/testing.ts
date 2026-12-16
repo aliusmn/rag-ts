@@ -224,6 +224,28 @@ export function runVectorStoreContract(
       );
 
       it(
+        'mustNot: an array excludes any of its values; an empty array excludes nothing',
+        async () => {
+          expect(await ids({ mustNot: { tags: ['hr', 'finance'] } })).toEqual(['t2-a']);
+          expect(await ids({ mustNot: { year: [2024, 'x'] } })).toEqual(['t1-b', 't2-a']);
+          expect(await ids({ mustNot: { tenantId: [] } })).toEqual(['t1-a', 't1-b', 't2-a']);
+        },
+        t,
+      );
+
+      it(
+        'does not confuse types, and handles decimals and unusual keys',
+        async () => {
+          await store.upsert([chunk('odd', 0, vec(dim, 0), { 'a.b c': 'x', price: 1.5, code: '2024' })]);
+          expect(await ids({ must: { 'a.b c': 'x' } })).toEqual(['odd']);
+          expect(await ids({ must: { price: 1.5 } })).toEqual(['odd']);
+          expect(await ids({ must: { code: 2024 } })).toEqual([]);
+          expect(await ids({ must: { year: ['2024'] } })).toEqual([]);
+        },
+        t,
+      );
+
+      it(
         'must and mustNot combine',
         async () => {
           expect(await ids({ must: { tenantId: 't1' }, mustNot: { public: false } })).toEqual(['t1-a']);

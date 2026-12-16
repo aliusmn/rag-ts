@@ -21,12 +21,15 @@ export function matchesFilter(metadata: Metadata, filter: Filter | undefined): b
     if (!ok) return false;
   }
   for (const [key, forbidden] of Object.entries(filter.mustNot ?? {})) {
-    if (valueMatches(metadata[key], forbidden)) return false;
+    if (toArray(forbidden).some((f) => valueMatches(metadata[key], f))) return false;
   }
   return true;
 }
 
-/** Combine filters with AND. A key present in both `must`s must satisfy both. */
+/**
+ * Combine filters with AND: the result never matches more than any single input.
+ * When two filters constrain the same key with `must`, only values allowed by both remain.
+ */
 export function mergeFilters(...filters: (Filter | undefined)[]): Filter | undefined {
   const present = filters.filter((f): f is Filter => !!f);
   if (present.length === 0) return undefined;
@@ -35,7 +38,7 @@ export function mergeFilters(...filters: (Filter | undefined)[]): Filter | undef
   const mustNot: NonNullable<Filter['mustNot']> = {};
   for (const f of present) {
     for (const [k, v] of Object.entries(f.must ?? {})) {
-      if (!(k in must)) {
+      if (!Object.hasOwn(must, k)) {
         must[k] = v;
         continue;
       }
@@ -46,7 +49,9 @@ export function mergeFilters(...filters: (Filter | undefined)[]): Filter | undef
       // An empty intersection can never match; keep an impossible marker value.
       must[k] = both.length === 1 ? both[0]! : both.length === 0 ? [] : (both as Array<string | number>);
     }
-    Object.assign(mustNot, f.mustNot);
+    for (const [k, v] of Object.entries(f.mustNot ?? {})) {
+      mustNot[k] = Object.hasOwn(mustNot, k) ? [...new Set([...toArray(mustNot[k]!), ...toArray(v)])] : v;
+    }
   }
   return {
     ...(Object.keys(must).length ? { must } : {}),
@@ -54,6 +59,6 @@ export function mergeFilters(...filters: (Filter | undefined)[]): Filter | undef
   };
 }
 
-function toArray(v: Scalar | Array<string | number>): Scalar[] {
+function toArray(v: Scalar | Scalar[]): Scalar[] {
   return Array.isArray(v) ? v : [v];
 }
