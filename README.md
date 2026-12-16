@@ -4,12 +4,13 @@ TypeScript packages for building RAG (retrieval-augmented generation): ingest do
 
 ## Packages
 
-| Package                                              | What it contains                                                                                                                                                     |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`@aliusmn/rag-core`](packages/core)                 | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
-| [`@aliusmn/rag-store-memory`](packages/store-memory) | In-memory vector store for development and tests                                                                                                                     |
-| [`@aliusmn/rag-store-qdrant`](packages/store-qdrant) | [Qdrant](https://qdrant.tech) vector store                                                                                                                           |
-| [`@aliusmn/hono-rag`](packages/hono)                 | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation                                                             |
+| Package                                                  | What it contains                                                                                                                                                     |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@aliusmn/rag-core`](packages/core)                     | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
+| [`@aliusmn/rag-store-memory`](packages/store-memory)     | In-memory vector store for development and tests                                                                                                                     |
+| [`@aliusmn/rag-store-qdrant`](packages/store-qdrant)     | [Qdrant](https://qdrant.tech) vector store                                                                                                                           |
+| [`@aliusmn/rag-store-pgvector`](packages/store-pgvector) | PostgreSQL + [pgvector](https://github.com/pgvector/pgvector) vector store                                                                                           |
+| [`@aliusmn/hono-rag`](packages/hono)                     | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation                                                             |
 
 Design principles:
 
@@ -336,6 +337,30 @@ const store = new QdrantStore({
 
 Other options: `client` (reuse a `QdrantClient`), `distance` (`'Cosine'` by default, or `'Dot'`) and `name`.
 
+### PostgreSQL (`@aliusmn/rag-store-pgvector`)
+
+```bash
+pnpm add @aliusmn/rag-store-pgvector pg
+```
+
+```ts
+import { Pool } from 'pg';
+import { PgVectorStore } from '@aliusmn/rag-store-pgvector';
+
+const store = new PgVectorStore({
+  pool: new Pool({ connectionString: process.env.DATABASE_URL }), // or share your ORM's pool
+  table: 'rag_chunks', // or 'schema.table'
+  index: 'hnsw', // 'hnsw' | 'ivfflat' | 'none'
+});
+
+// Or let the store manage its own pool; rag.close() then ends it:
+PgVectorStore.fromUrl(process.env.DATABASE_URL!, { table: 'rag_chunks' });
+```
+
+- Needs pgvector 0.7 or newer. Use 0.8 or newer if you search with filters: older versions can return fewer than `topK` results.
+- `init()` runs `CREATE EXTENSION IF NOT EXISTS vector`. If your database user may not create extensions, have an administrator create it first.
+- Embeddings above 2,000 dimensions are indexed in half precision; above 4,000, use `index: 'none'`.
+
 ### Memory (`@aliusmn/rag-store-memory`)
 
 `new MemoryStore()` keeps everything in memory. Use it for development and tests: data is lost on restart and every search scans all chunks.
@@ -377,7 +402,8 @@ The database adapter tests are skipped unless a server is configured:
 
 ```bash
 docker compose up -d
-TEST_QDRANT_URL=http://localhost:56333 pnpm test
+TEST_QDRANT_URL=http://localhost:56333 \
+TEST_DATABASE_URL=postgres://postgres:test@localhost:55432/postgres pnpm test
 ```
 
 ```
@@ -385,6 +411,7 @@ packages/
   core/           @aliusmn/rag-core
   store-memory/   @aliusmn/rag-store-memory
   store-qdrant/   @aliusmn/rag-store-qdrant
+  store-pgvector/ @aliusmn/rag-store-pgvector
   hono/           @aliusmn/hono-rag
 .changeset/       Changesets config
 ```

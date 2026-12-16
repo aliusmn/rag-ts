@@ -1,0 +1,29 @@
+{
+  "name": "@aliusmn/rag-store-pgvector",
+  "version": "0.0.0",
+  "description": "PostgreSQL + pgvector VectorStore adapter for rag-core",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@aliusmn/rag-core": "workspace:^",
+    "pg": "^8.11.0"
+  },
+  "devDependencies": {
+    "@aliusmn/rag-core": "workspace:^",
+    "@types/pg": "^8.0.0",
+    "pg": "^8.23.1"
+  }
+}
