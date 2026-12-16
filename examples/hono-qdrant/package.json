@@ -1,0 +1,22 @@
+{
+  "name": "example-hono-qdrant",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/index.ts",
+    "start": "tsx --env-file=.env src/index.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^4.0.0",
+    "@aliusmn/hono-rag": "workspace:^",
+    "@aliusmn/rag-core": "workspace:^",
+    "@aliusmn/rag-store-qdrant": "workspace:^",
+    "@hono/node-server": "^2.0.0",
+    "ai": "^7.1.5",
+    "hono": "^5.0.2"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16"
+  }
+}

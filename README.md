@@ -66,6 +66,13 @@ app.post('/search', async (req, res) => {
 
 For Hono there is a ready-made integration; see [Hono integration](#hono-integration-aliusmnhono-rag).
 
+### Examples
+
+Runnable projects with their own instructions:
+
+- [`examples/hono-qdrant`](examples/hono-qdrant): several companies in one app, with document permissions per user and group
+- [`examples/hono-pgvector`](examples/hono-pgvector): public questions, admin-only writes and background ingest
+
 ## Core API (`@aliusmn/rag-core`)
 
 ### `createRag(config)`
@@ -467,6 +474,7 @@ The embedding model check needs Qdrant 1.16 or newer.
 
 ```bash
 pnpm add @aliusmn/rag-store-pgvector pg
+pnpm add -D @types/pg
 ```
 
 ```ts
@@ -539,6 +547,7 @@ packages/
   store-qdrant/   @aliusmn/rag-store-qdrant
   store-pgvector/ @aliusmn/rag-store-pgvector
   hono/           @aliusmn/hono-rag
+examples/         Runnable example apps
 .changeset/       Changesets config
 ```
 
