@@ -1,0 +1,29 @@
+{
+  "name": "@aliusmn/rag-store-qdrant",
+  "version": "0.0.0",
+  "description": "Qdrant VectorStore adapter for rag-core",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@qdrant/js-client-rest": "^1.20.0"
+  },
+  "peerDependencies": {
+    "@aliusmn/rag-core": "workspace:^"
+  },
+  "devDependencies": {
+    "@aliusmn/rag-core": "workspace:^"
+  }
+}

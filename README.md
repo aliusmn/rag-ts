@@ -8,6 +8,7 @@ TypeScript packages for building RAG (retrieval-augmented generation): ingest do
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`@aliusmn/rag-core`](packages/core)                 | Interfaces, chunkers, ingest/retrieve/answer pipeline, `aiSdkEmbedder`, text/Markdown/HTML parser, `VectorStore` contract tests (`/testing`). Framework-independent. |
 | [`@aliusmn/rag-store-memory`](packages/store-memory) | In-memory vector store for development and tests                                                                                                                     |
+| [`@aliusmn/rag-store-qdrant`](packages/store-qdrant) | [Qdrant](https://qdrant.tech) vector store                                                                                                                           |
 | [`@aliusmn/hono-rag`](packages/hono)                 | Optional [Hono](https://hono.dev) integration: middleware and ready-made HTTP routes with Zod validation                                                             |
 
 Design principles:
@@ -312,6 +313,33 @@ app.post('/chat/support', async (c) => {
 });
 ```
 
+## Vector stores
+
+Install one adapter and pass it to `createRag({ store })`. Nothing else changes when you switch. `rag.init()` creates the collection or table.
+
+### Qdrant (`@aliusmn/rag-store-qdrant`)
+
+```bash
+pnpm add @aliusmn/rag-store-qdrant
+```
+
+```ts
+import { QdrantStore } from '@aliusmn/rag-store-qdrant';
+
+const store = new QdrantStore({
+  url: process.env.QDRANT_URL!,
+  apiKey: process.env.QDRANT_API_KEY,
+  collection: 'docs',
+  payloadIndexes: { tenantId: 'keyword' }, // metadata keys you filter on
+});
+```
+
+Other options: `client` (reuse a `QdrantClient`), `distance` (`'Cosine'` by default, or `'Dot'`) and `name`.
+
+### Memory (`@aliusmn/rag-store-memory`)
+
+`new MemoryStore()` keeps everything in memory. Use it for development and tests: data is lost on restart and every search scans all chunks.
+
 ## Writing a vector store adapter
 
 Implement `VectorStore` (`init`, `upsert`, `search`, `deleteByDocId`; optionally `fetchByFilter`, `deleteByFilter`, `ping`, `close`) and run the shared contract suite with Vitest:
@@ -345,10 +373,18 @@ pnpm format       # Prettier; `pnpm format:check` only checks
 
 Before opening a pull request, run `pnpm lint && pnpm format:check && pnpm typecheck && pnpm test`.
 
+The database adapter tests are skipped unless a server is configured:
+
+```bash
+docker compose up -d
+TEST_QDRANT_URL=http://localhost:56333 pnpm test
+```
+
 ```
 packages/
   core/           @aliusmn/rag-core
   store-memory/   @aliusmn/rag-store-memory
+  store-qdrant/   @aliusmn/rag-store-qdrant
   hono/           @aliusmn/hono-rag
 .changeset/       Changesets config
 ```
